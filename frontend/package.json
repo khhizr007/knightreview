@@ -10,15 +10,21 @@
     "preview": "vite preview",
     "lint": "eslint .",
     "typecheck": "tsc -b",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:app": "tsc -b && vite build --mode app --outDir dist-app --emptyOutDir && node scripts/app-assets.mjs",
+    "android:sync": "npm run build:app && cap sync android"
   },
   "dependencies": {
+    "@capacitor/android": "8.6.3",
+    "@capacitor/app": "8.1.2",
+    "@capacitor/core": "8.6.3",
     "chessground": "^9.2.1",
     "chessops": "^0.15.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@capacitor/cli": "8.6.3",
     "@eslint/js": "^9.39.5",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",

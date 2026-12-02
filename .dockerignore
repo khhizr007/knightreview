@@ -4,6 +4,8 @@
 .kiro
 **/node_modules
 frontend/dist
+frontend/dist-app
+frontend/android
 backend/target
 *.log
 

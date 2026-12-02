@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#81B64C</color>
+    <!-- The app's page colour (the bg token in styles.css), behind the splash and the web view. -->
+    <color name="kr_background">#302E2B</color>
+</resources>
