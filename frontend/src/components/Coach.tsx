@@ -180,6 +180,7 @@ export function CoachSentence({ sentence, index, marking }: { sentence: Sentence
             key={i}
             type="button"
             className={`coach__ref coach__ref--live ${sameRef(marking.active, ref) ? "is-active" : ""}`}
+            data-kind={f.arrows[0]?.kind ?? "square"}
             aria-pressed={pinned}
             title="Show on the board"
             onPointerEnter={(e) => e.pointerType === "mouse" && marking.onHover(ref)}

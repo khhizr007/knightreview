@@ -25,10 +25,16 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Where the API lives. Empty on the website, where it is served from the same origin; the Android
+ * app (an app build, `--mode app`) calls the public server by its full address.
+ */
+const API_BASE = (import.meta.env.VITE_API_BASE ?? "").replace(/\/$/, "");
+
 async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(API_BASE + path, {
       method,
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
