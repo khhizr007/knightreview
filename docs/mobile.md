@@ -1,0 +1,171 @@
+# KnightReview on Android
+
+The phone app is the website's review engine with an interface built for phones. It is a
+[Capacitor 8](https://capacitorjs.com/) app: the same React code, the same board (chessground), the same
+in-browser Stockfish for explored moves, and the same server, packaged as an Android app with a small
+native haptics plugin.
+
+- Code: `frontend/src/mobile/` (screens), `frontend/src/platform/` (haptics, storage, native checks),
+  `frontend/src/hooks/useReviewController.tsx` (the review's state, shared with the desktop page),
+  `frontend/android/` (the Android project).
+- Preview in a browser: `npm run dev`, then open `http://localhost:5173/?ui=mobile` in a phone-sized
+  window. The website itself is unchanged: phones still get the website until we decide otherwise
+  (see "Not done yet").
+
+<p>
+  <img src="mobile/setup.png" alt="Setup: where do you play" width="19%" />
+  <img src="mobile/games.png" alt="The game list" width="19%" />
+  <img src="mobile/game-open.png" alt="A game opened in the list" width="19%" />
+  <img src="mobile/report.png" alt="The report" width="19%" />
+  <img src="mobile/review.png" alt="The review, with a coach phrase drawn on the board" width="19%" />
+</p>
+
+## Screens
+
+| Screen | What it does |
+|---|---|
+| Setup | First run only. "Where do you play?": Chess.com, Lichess or both. Each username is checked on its site as you type, with the avatar and main rating shown when found. |
+| Games | The latest 30 games per site, newest first, grouped by day, with filter chips for the time controls you play. Tap a game and it opens in place: final position, how it ended, the opening, your side, and **Review game** (or **Open review** and **Review again** once reviewed). Pull down to refresh. A reviewed game shows your accuracy in its row. |
+| Reviewing | The board replays the game as the server checks positions, under the coach's progress note. Leaving cancels the run, so the engine is free. |
+| Report | The coach's verdict, both players' accuracy (yours on the left), the evaluation graph (tap to open a move), the moves by class (tap a count to open the first), phase grades and takeaways. **Start Review** is docked at the bottom. |
+| Review | See below. |
+| Settings | Accounts, sounds, haptics, the engine arrow, and what is kept where. |
+
+There is no tab bar yet: two destinations do not need one. When the trainer lands, the bar becomes
+Games, Learn and Profile.
+
+## The review screen
+
+From the top: the top bar (back, flip, options), the opponent, a thin evaluation strip, the board at the
+full width of the phone, you, the coach, the move ribbon, and the buttons.
+
+- **The coach sits under the board.** Our coach's phrases draw on the board: "Bxb1" draws its move,
+  "Nc3" the better move, a pinned piece its pin. A finger tapping a phrase under the board never covers
+  the arrows it draws. The reference app puts its coach above the board, where the tapping hand would
+  cover them.
+- **Phrases are underlined in the colour of what they draw**: orange for a move, red for an attack,
+  blue for a defence, green for the best move. Tap one to pin its drawing; tap again to clear it. A short
+  tip says so the first few times a note has phrases.
+- **The evaluation is a strip across the top of the board**, as in the reference app's "top" placement,
+  so the board keeps the phone's full width.
+- **The buttons are in thumb reach**: the coach's own actions on the left (Explain, Best, Retry, with
+  Retry in the mistake colour), then Back and a large **Next** on the right. Each mode brings its own
+  set: a coach line has Prev, Play/Pause, Next and Got it; a retry has Hint, Show and Cancel; an
+  explored move has Best, Explain and Resume.
+- **Hold Back or Next to scrub**: after the long-press delay the board steps every 100 ms, with a light
+  tick per move instead of each move's own haptic (the reference app's timing and feel).
+- **Swipe the coach** left or right for the next or previous move. Swiping the board would fight with
+  dragging pieces, so the board is left to moves.
+- **The ribbon** keeps the current move centred, marks notable moves with their class icon and
+  underlines the current one in its class colour.
+- **Options** (the ⋮ sheet): which moves Next steps through (every move, mistakes only, key moments…),
+  the engine arrow, engine lines while exploring, sounds, haptics, and play-through.
+- **Everything the desktop review does still works**: drag a piece to explore, the live engine and the
+  judged sideline, the coach's lines with narration, retry with the hint ladder.
+
+## Haptics
+
+The patterns come from the reference app's sound-and-haptics module (`soundandhaptics`, decompiled).
+A pattern is a list of Android `VibrationEffect.Composition` primitives played back to back, each with a
+strength from 0 to 1.
+
+| Event | Pattern |
+|---|---|
+| Your move | CLICK .48 |
+| Opponent's move | CLICK .64 |
+| Your capture | CLICK 1 → TICK 1 → TICK 1 |
+| Opponent's capture | TICK .8 → TICK .8 → CLICK .8 |
+| Castle | CLICK .56 → CLICK .7 |
+| Check | QUICK_FALL 1 |
+| Mate, you win | SPIN 1 → SPIN .75 → QUICK_RISE .75 → QUICK_FALL .75 |
+| Mate, you lose | SPIN 1 → QUICK_FALL 1 |
+| Draw | CLICK .7 → CLICK .7 |
+| A move while scrubbing | TICK .75 (instead of the move's own) |
+| Brilliant | SPIN .7 → SPIN .7 |
+| Great find | CLICK .8 × 5 |
+| Miss / Mistake / Blunder | THUD .5 / .75 / 1 |
+| The report appears | TICK .5 → TICK .75 |
+| Review progress (each tenth) | TICK .75 |
+| Retry found / not yet | CLICK .8 × 3 / CLICK .64 → CLICK .48 |
+| Username found | SPIN 1 |
+| A row opens, pull-to-refresh threshold | TICK .75 |
+
+The rules, as in the reference app:
+
+- A move's class haptic plays 150 ms after the move's own, and only for Brilliant, Great, Miss, Mistake
+  and Blunder.
+- A mate plays its move, then the result.
+- Patterns play only on phones that support every primitive (Android 12 and newer with a capable
+  motor).
+
+Where we differ:
+
+- Phones without those primitives (Android 10 and 11, cheaper motors) get one of Android's predefined
+  effects for the main events (tick, click, double click, heavy click). The reference app gives them
+  nothing.
+- Effects are marked as touch feedback (`USAGE_TOUCH`), so the system's touch-feedback switch turns
+  them off too.
+- Haptics have their own switch in Settings and in the review options.
+
+The table is data in `src/platform/haptics.ts`; the plugin is
+`android/app/src/main/java/online/knightreview/app/HapticsPlugin.java`.
+
+## What the app keeps, and where it talks to
+
+- Usernames, settings and the last game list: on the phone (localStorage).
+- Finished reviews: on the phone (IndexedDB), the latest 60. The server deletes a review after a day, so
+  an older review still opens, but exploring your own moves in it needs a fresh run; the app says so and
+  offers **Review again**.
+- Network: Chess.com and Lichess public APIs for games and usernames, and `https://knightreview.online`
+  for reviews. Requests go through Capacitor's native HTTP (`CapacitorHttp`), so the server needs no
+  CORS change.
+- The app ships no recorded sounds: the sound pack in `public/sounds/` is left out of the app build
+  (`scripts/app-assets.mjs`), and the app plays the project's own synthesised sounds.
+
+## Building the APK
+
+Needs Node 22 or newer, JDK 21 and the Android SDK (platform 36). On this machine the SDK is in WSL at
+`~/tools/android-sdk` and the JDK at `~/tools/re/jdk21`.
+
+```bash
+# 1. The web part (Windows or WSL), from frontend/:
+npm run android:sync          # builds dist-app (--mode app) and copies it into android/
+
+# 2. The APK, in WSL (Gradle on /mnt/c is slow, so build from a copy on the Linux disk):
+rsync -a --delete --exclude build --exclude .gradle --exclude local.properties \
+  /mnt/c/Users/khhizr/rea_projects/knightreview-mobile/frontend/android/ ~/work/kr-mobile/frontend/android/
+rsync -a --delete /mnt/c/Users/khhizr/rea_projects/knightreview-mobile/frontend/node_modules/@capacitor/ \
+  ~/work/kr-mobile/frontend/node_modules/@capacitor/
+cd ~/work/kr-mobile/frontend/android
+echo "sdk.dir=$HOME/tools/android-sdk" > local.properties
+sed -i 's/\r$//' gradlew && chmod +x gradlew
+JAVA_HOME=~/tools/re/jdk21 ./gradlew --no-daemon assembleDebug
+# → app/build/outputs/apk/debug/app-debug.apk
+```
+
+Install on a phone with USB debugging on: `adb install -r app-debug.apk`, or copy the APK to the phone
+and open it (allow installs from that app).
+
+A Play Store release needs a signed bundle (`./gradlew bundleRelease` with your own upload key; keep the
+key out of the repository), a privacy policy URL, store screenshots and the listing icon
+(`docs/mobile/play-icon-512.png`).
+
+## Checked so far
+
+- Typecheck, lint and the unit tests (the haptic table, the move-to-haptic rules, the PGN facts the
+  list shows).
+- The whole flow in a phone-sized browser (Edge, 412 × 915, touch): setup, the list, opening a game,
+  the review run against the public server, the report, the review, a coach phrase, a coach line,
+  retry, options, settings. The desktop review page renders as before.
+- The debug APK builds; it contains the app build, the haptics plugin and no sound pack.
+
+Not checked yet, because it needs a phone: the haptics themselves, the back button, the status bar
+insets, the keyboard on setup, and opening a game on Chess.com from the app.
+
+## Not done yet
+
+- **Phones on the website.** The website could open this interface on phones, but the home page's
+  text is what search engines index on mobile, so that needs its own decision.
+- iOS (needs a Mac or a macOS build service, and a Core Haptics version of the plugin).
+- "Review ready" notifications for long runs, sharing a move, older games beyond the latest 30 per site.
+- The trainer, as a Learn tab, once it is merged.
