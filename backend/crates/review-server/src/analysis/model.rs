@@ -167,10 +167,13 @@ pub enum Strength {
 }
 
 impl Strength {
+    /// Node budget per position. Fast, Deep and Maximum are the reference's budgets (decoded);
+    /// Standard, the default, is half the reference's 600,000: on the calibration holdout games
+    /// it matched the reference's labels 0.9 points less often for half the engine time.
     pub fn limit(self) -> SearchLimit {
         let nodes = match self {
             Strength::Fast => 150_000,
-            Strength::Standard => 600_000,
+            Strength::Standard => 300_000,
             Strength::Deep => 1_600_000,
             Strength::Maximum => 6_250_000,
         };
