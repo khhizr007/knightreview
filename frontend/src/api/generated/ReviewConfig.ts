@@ -74,4 +74,13 @@ material_horizon_plies: number,
  * Book moves must form an unbroken run from the start. Off by default: a move is
  * also marked Book when play transposes back into the book (calibration).
  */
-book_requires_unbroken: boolean, coach: CoachConfig, };
+book_requires_unbroken: boolean, 
+/**
+ * Node budget for the positions only Book moves read. A Book move needs no engine for its
+ * label, so those early positions are searched only for the evaluation graph and the lines
+ * shown on Book moves. Every position a non-Book move's grade, coach note or accuracy reads
+ * keeps the review's own budget (`analysis::book_search` lists what that covers), so only
+ * Book plies and the graph change. Used when the review searches a node budget above it;
+ * 0 searches every position at the review's budget.
+ */
+book_position_nodes: number, coach: CoachConfig, };
