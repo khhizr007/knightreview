@@ -240,6 +240,8 @@ KnightReview ships with move and review sounds. To use your own, replace the MP3
 
 Only use sounds you have the right to use.
 
+The Android app has its own sounds, in `frontend/app-sounds/` ([docs/mobile.md](docs/mobile.md#sounds)).
+
 ## Custom opening book
 
 The app ships with a 51,752-position opening book that matches Chess.com's Book coverage.

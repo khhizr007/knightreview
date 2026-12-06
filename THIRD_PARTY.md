@@ -17,6 +17,10 @@ rules and PGN libraries below are GPL-3.0.
 | [chessops](https://github.com/niklasf/chessops) | Legal moves, SAN and FEN for the reader's own sideline moves (`frontend/src/lib/chess.ts`) | GPL-3.0-or-later | Bundled into the frontend build |
 | [@badrap/result](https://github.com/badrap/result) (dependency of chessops) | Result type | MIT | Bundled into the frontend build |
 | Piece outlines by Colin M.L. Burnett ("cburnett", as shipped in react-chessboard and Lichess) | Piece geometry in `frontend/src/lib/pieceShapes.ts`; the shading and colours are this project's own | GPL-2.0-or-later / BSD / GFDL | Bundled into the frontend build |
+| Recordings by taure on Freesound: [Board Game Pieces](https://freesound.org/people/taure/sounds/555190/) and [Board game taps and clatter](https://freesound.org/people/taure/sounds/569788/) | The Android app's board sounds (`frontend/app-sounds/`): single hits cut from them, with their level and tone evened out | CC0 (public domain) | **Only in the Android app**, as MP3 files |
+
+The Android app's Brilliant sound (`frontend/app-sounds/brilliant.mp3`) and the bell tone in its
+`promote.mp3` are synthesised for this project.
 
 The sample game in the frontend and `backend/crates/review-server/tests/fixtures/opera_game.pgn`
 (Morphy, 1858) and `stalemate.pgn` (Loyd's composition) are public domain. The games in

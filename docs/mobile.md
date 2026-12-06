@@ -98,6 +98,31 @@ The rules, as in the reference app:
 - Patterns play only on phones that support every primitive (Android 12 and newer with a capable
   motor).
 
+## Sounds
+
+The app plays its own sounds, not the website's pack (`frontend/public/sounds/`): `frontend/app-sounds/`,
+copied into the app build by `scripts/app-assets.mjs`.
+
+| Sound | Files | What it is |
+|---|---|---|
+| Move | `move.mp3`, `move_2.mp3`, `move_3.mp3`, `move_4.mp3` | A wooden piece set down on a board |
+| Capture | `capture.mp3`, `capture_2.mp3` | A piece knocking another |
+| Castle | `castle.mp3` | Two pieces set down, one after the other |
+| Check | `check.mp3` | A sharper knock |
+| Promote | `promote.mp3` | A knock and a short bell |
+| Brilliant | `brilliant.mp3` | Rising bells, just after the move's knock |
+
+- The board sounds are single hits cut from CC0 recordings of wooden board-game pieces
+  (`THIRD_PARTY.md`). The Brilliant sound and promote's bell are made for this project.
+- Each is as loud as the reference app's same sound, measured as heard through a phone speaker, a
+  laptop and headphones.
+- A sound with several takes plays one at random, never the one it played last, so a game does not
+  sound like one sample on repeat. Another take is another file: `move_5.mp3`, `capture_3.mp3`.
+- `brilliant.mp3` starts with 150 ms of silence. It plays with its move, so the bells come 150 ms after
+  the knock, with the Brilliant haptic.
+- The retry sounds (found it, not yet, and how good the answer was) have no file yet, so they are the
+  synthesised ones (`src/lib/synth.ts`). A file named after the sound replaces it.
+
 Where we differ:
 
 - Phones without those primitives (Android 10 and 11, cheaper motors) get one of Android's predefined
@@ -119,8 +144,7 @@ The table is data in `src/platform/haptics.ts`; the plugin is
 - Network: Chess.com and Lichess public APIs for games and usernames, and `https://knightreview.online`
   for reviews. Requests go through Capacitor's native HTTP (`CapacitorHttp`), so the server needs no
   CORS change.
-- The app ships no recorded sounds: the sound pack in `public/sounds/` is left out of the app build
-  (`scripts/app-assets.mjs`), and the app plays the project's own synthesised sounds.
+- Sounds: the app's own (see "Sounds"); the website's sound pack is left out of the app build.
 
 ## Building the APK
 
@@ -153,14 +177,17 @@ key out of the repository), a privacy policy URL, store screenshots and the list
 ## Checked so far
 
 - Typecheck, lint and the unit tests (the haptic table, the move-to-haptic rules, the PGN facts the
-  list shows).
+  list shows, how the sound pack's takes are found and picked).
 - The whole flow in a phone-sized browser (Edge, 412 × 915, touch): setup, the list, opening a game,
   the review run against the public server, the report, the review, a coach phrase, a coach line,
   retry, options, settings. The desktop review page renders as before.
-- The debug APK builds; it contains the app build, the haptics plugin and no sound pack.
+- The app build loads its sound index and all ten sound files at start-up, and Edge decodes each one.
+  The website build still loads its own pack, one file per sound, with no index.
+- The debug APK builds; it contains the app build, the haptics plugin and the app's sounds.
 
-Not checked yet, because it needs a phone: the haptics themselves, the back button, the status bar
-insets, the keyboard on setup, and opening a game on Chess.com from the app.
+Not checked yet, because it needs a phone: the haptics themselves, the sounds through a phone's
+speaker, the back button, the status bar insets, the keyboard on setup, and opening a game on
+Chess.com from the app.
 
 ## Not done yet
 
