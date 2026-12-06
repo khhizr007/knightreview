@@ -453,7 +453,7 @@ pub struct EarlierOwnMove {
 /// The reference's SEE thresholds: a capture that wins at least this much
 /// SEE-threatens the piece, and at least [`STRONG_THREAT_CP`] strongly threatens it.
 const THREAT_CP: i32 = 100;
-const STRONG_THREAT_CP: i32 = 200;
+pub(crate) const STRONG_THREAT_CP: i32 = 200;
 
 /// The square of the piece the move moved (the rook when castling).
 fn moved_square(before: &Chess, m: Move) -> Square {
@@ -491,7 +491,8 @@ fn most_valuable(board: &shakmaty::Board, squares: impl Iterator<Item = Square>)
 /// The reference's ignored-threat test: the single most valuable piece of the mover
 /// strongly threatened both before and after the move, not already ignored by an earlier move of the
 /// same side while it stayed threatened, and given up (`sacrifice_of_not_moved`). The caller has
-/// excluded checks, check evasions and promotions.
+/// excluded checks, check evasions and promotions. `book_search` relies on its first condition
+/// (no such piece, no ignored threat, whatever the engine lines).
 pub fn reference_ignored_threat(
     before: &Chess,
     after: &Chess,

@@ -88,16 +88,23 @@ impl AppConfig {
         let cpus = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(2);
-        // One single-threaded engine per physical core (assumed half the logical
-        // CPUs), up to 8. Each Stockfish process holds about 370 MB (NNUE + hash).
-        let default_pool = (cpus / 2).clamp(1, 8);
+        let hash_mb = parse_var("ENGINE_HASH_MB", 64u32)?.max(1);
+        let human_model_command = std::env::var("MAIA_COMMAND")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let default_pool = default_pool_size(
+            cpus,
+            memory_limit_mb(),
+            hash_mb,
+            human_model_command.is_some(),
+        );
         Ok(Self {
             bind: parse_var("BIND_ADDR", SocketAddr::from(([127, 0, 0, 1], 8080)))?,
             engine_path: optional_path("STOCKFISH_PATH").or_else(|| find_on_path("stockfish")),
             engine: EngineOptions {
                 pool_size: parse_var("ENGINE_POOL_SIZE", default_pool)?.max(1),
                 threads: parse_var("ENGINE_THREADS", 1u32)?.max(1),
-                hash_mb: parse_var("ENGINE_HASH_MB", 64u32)?.max(1),
+                hash_mb,
                 search_timeout: Duration::from_secs(
                     parse_var("ENGINE_SEARCH_TIMEOUT_SECS", 60u64)?.max(1),
                 ),
@@ -119,9 +126,107 @@ impl AppConfig {
                 .unwrap_or_else(|| PathBuf::from("data/reviews")),
             review_ttl: Duration::from_secs(parse_var("REVIEW_TTL_SECS", 86_400u64)?.max(60)),
             max_stored_reviews: parse_var("MAX_STORED_REVIEWS", 5_000usize)?.max(1),
-            human_model_command: std::env::var("MAIA_COMMAND")
-                .ok()
-                .filter(|v| !v.trim().is_empty()),
+            human_model_command,
         })
+    }
+}
+
+/// Memory one Stockfish process holds besides its hash (the NNUE networks and code, about
+/// 300 MB for Stockfish 18), in MB, with a margin.
+const ENGINE_MEMORY_MB: u64 = 320;
+/// Memory left for the server and the system, in MB.
+const RESERVED_MEMORY_MB: u64 = 512;
+/// Memory the human-move model holds when it runs, in MB.
+const HUMAN_MODEL_MEMORY_MB: u64 = 400;
+
+/// The engine pool when `ENGINE_POOL_SIZE` is not set: one single-threaded engine per physical
+/// core (assumed half the logical CPUs), up to 8, and no more than fit in `memory_mb` (when it is
+/// known) after the share of the server and the human-move model. At least one.
+fn default_pool_size(
+    cpus: usize,
+    memory_mb: Option<u64>,
+    hash_mb: u32,
+    human_model: bool,
+) -> usize {
+    let by_cores = (cpus / 2).clamp(1, 8);
+    let Some(memory_mb) = memory_mb else {
+        return by_cores;
+    };
+    let reserved = RESERVED_MEMORY_MB + u64::from(human_model) * HUMAN_MODEL_MEMORY_MB;
+    let per_engine = ENGINE_MEMORY_MB + u64::from(hash_mb);
+    let by_memory = memory_mb.saturating_sub(reserved) / per_engine;
+    by_cores
+        .min(usize::try_from(by_memory).unwrap_or(usize::MAX))
+        .max(1)
+}
+
+/// The memory this process may use, in MB: the machine's total memory, or the container's
+/// memory limit (cgroup v2, then v1) when that is lower. `None` where neither can be read (not
+/// Linux).
+fn memory_limit_mb() -> Option<u64> {
+    let total = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| meminfo_total_kb(&text))
+        .map(|kb| kb / 1024);
+    let limit = [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ]
+    .into_iter()
+    .find_map(|path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| cgroup_limit_bytes(&text))
+    })
+    .map(|bytes| bytes / (1024 * 1024));
+    match (total, limit) {
+        (Some(total), Some(limit)) => Some(total.min(limit)),
+        (total, limit) => total.or(limit),
+    }
+}
+
+/// `MemTotal` from the text of `/proc/meminfo`, in kB.
+fn meminfo_total_kb(text: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|rest| rest.trim().strip_suffix("kB"))
+        .and_then(|kb| kb.trim().parse().ok())
+}
+
+/// A cgroup memory limit in bytes: `None` for `max` (no limit) or anything else that is not a
+/// number.
+fn cgroup_limit_bytes(text: &str) -> Option<u64> {
+    text.trim().parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pool_follows_physical_cores_up_to_eight() {
+        assert_eq!(default_pool_size(16, None, 64, true), 8);
+        assert_eq!(default_pool_size(32, Some(64_000), 64, true), 8);
+        assert_eq!(default_pool_size(8, Some(16_000), 64, true), 4);
+        assert_eq!(default_pool_size(1, None, 64, false), 1);
+    }
+
+    #[test]
+    fn the_pool_fits_in_memory() {
+        // 384 MB per engine at the default hash; 912 MB kept with the human-move model, 512 without.
+        assert_eq!(default_pool_size(16, Some(2_048), 64, true), 2);
+        assert_eq!(default_pool_size(16, Some(2_048), 64, false), 4);
+        assert_eq!(default_pool_size(16, Some(4_096), 256, true), 5);
+        // Never below one engine.
+        assert_eq!(default_pool_size(16, Some(512), 64, true), 1);
+    }
+
+    #[test]
+    fn reads_total_memory_and_cgroup_limits() {
+        let meminfo = "MemTotal:       16303412 kB\nMemFree:         1048576 kB\n";
+        assert_eq!(meminfo_total_kb(meminfo), Some(16_303_412));
+        assert_eq!(meminfo_total_kb("MemFree: 1 kB\n"), None);
+        assert_eq!(cgroup_limit_bytes("4294967296\n"), Some(4_294_967_296));
+        assert_eq!(cgroup_limit_bytes("max\n"), None);
     }
 }

@@ -58,6 +58,13 @@ pub struct ReviewConfig {
     /// Book moves must form an unbroken run from the start. Off by default: a move is
     /// also marked Book when play transposes back into the book (calibration).
     pub book_requires_unbroken: bool,
+    /// Node budget for the positions only Book moves read. A Book move needs no engine for its
+    /// label, so those early positions are searched only for the evaluation graph and the lines
+    /// shown on Book moves. Every position a non-Book move's grade, coach note or accuracy reads
+    /// keeps the review's own budget (`analysis::book_search` lists what that covers), so only
+    /// Book plies and the graph change. Used when the review searches a node budget above it;
+    /// 0 searches every position at the review's budget.
+    pub book_position_nodes: u32,
     pub coach: CoachConfig,
 }
 
@@ -245,6 +252,7 @@ impl Default for ReviewConfig {
             caps_score_scale: 1.4,
             material_horizon_plies: 6,
             book_requires_unbroken: false,
+            book_position_nodes: 50_000,
             coach: CoachConfig::default(),
         }
     }

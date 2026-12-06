@@ -1,5 +1,6 @@
 //! Review pipeline: engine searches → facts → recovered rules → summary.
 
+mod book_search;
 pub mod detectors;
 pub mod explain;
 mod facts;
@@ -74,6 +75,8 @@ struct PositionInfo {
     /// from this position, its mover to move again (for the coach, where the
     /// played move is not the best move).
     best_threat: Option<EngineLine>,
+    /// Searched at the Book budget (`book_search`): only Book moves and the graph read it.
+    book_search: bool,
 }
 
 pub async fn run_review(
@@ -203,7 +206,8 @@ fn book_flags(game: &ParsedGame, openings: &OpeningBook, cfg: &ReviewConfig) -> 
 }
 
 /// Searches every non-terminal position (in parallel up to the evaluator's
-/// limit), and the null-move threat searches the coach needs.
+/// limit), the positions only Book moves read at the Book budget
+/// (`book_search`), and the null-move threat searches the coach needs.
 async fn analyse_positions(
     request: &ReviewRequest,
     book: &[bool],
@@ -272,14 +276,35 @@ async fn analyse_positions(
     let done = AtomicU32::new(0);
     progress(0, total);
 
+    // Positions that only Book moves read get the cheaper Book search, when the review searches
+    // a node budget above it (`book_search`).
+    let book_nodes = request.config.book_position_nodes;
+    let book_limit = match request.limit {
+        SearchLimit::Nodes { nodes } if book_nodes > 0 && book_nodes < nodes => {
+            Some(SearchLimit::Nodes { nodes: book_nodes })
+        }
+        _ => None,
+    };
+    let full_budget = match book_limit {
+        Some(_) => {
+            let moves: Vec<Move> = game.moves.iter().map(|m| m.mv).collect();
+            book_search::full_budget_positions(&game.positions, &moves, book)
+        }
+        None => vec![true; game.positions.len()],
+    };
+
     let work: Vec<Option<AnalysisRequest>> = game
         .positions
         .iter()
         .zip(&needs_search)
-        .map(|(pos, needs)| {
+        .zip(&full_budget)
+        .map(|((pos, needs), full)| {
             needs.then(|| AnalysisRequest {
                 fen: board::fen(pos),
-                limit: request.limit,
+                limit: match book_limit {
+                    Some(cheap) if !*full => cheap,
+                    _ => request.limit,
+                },
                 multipv: request.multipv.max(1),
                 chess960,
                 searchmoves: None,
@@ -331,6 +356,7 @@ async fn analyse_positions(
         };
         infos.push(PositionInfo {
             eval,
+            book_search: book_limit.is_some() && !full_budget[i] && analysis.is_some(),
             analysis,
             is_draw: draws[i],
             shallow_best: None,
@@ -672,7 +698,8 @@ fn build_review(
         });
         let mover_completely_lost_before = oc(opponent_value_before)
             == ExpectedOutcome::CompletelyWinning
-            && board::balance(before.board(), mover_color.other()) >= 300;
+            && board::balance(before.board(), mover_color.other())
+                >= book_search::COMPLETELY_LOST_LEAD_CP;
 
         let is_key_moment = good_grade
             && !is_forced
@@ -890,6 +917,13 @@ fn summarise(
     if game.elo(Color::White).is_none() && game.elo(Color::Black).is_none() {
         notes.push(format!(
             "The PGN has no ratings, so the win-probability curve uses the lowest rating, {rating}, and Great moves are judged as for new players."
+        ));
+    }
+    let book_searched = infos.iter().filter(|i| i.book_search).count();
+    if book_searched > 0 {
+        notes.push(format!(
+            "The {book_searched} positions only Book moves read were searched with {} nodes; no grade or accuracy depends on them.",
+            cfg.book_position_nodes
         ));
     }
 
