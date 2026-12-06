@@ -119,4 +119,19 @@ ref_relative_pin_defensible: boolean,
  * In the left-standing sacrifice test, the threats the move created exclude only the
  * SEE-threateners of the sacrificed square, not every geometric attacker.
  */
-ref_created_see_threats: boolean, };
+ref_created_see_threats: boolean, 
+/**
+ * "Had a safe square" reads the reference's whole safe-square table, which also holds the
+ * square the piece stands on when no capture there wins material (it is not SEE-threatened).
+ * Off: only the squares the piece could move to count, so a piece that is safe where it
+ * stands but has nowhere safe to go counts as doomed and giving it up is no sacrifice.
+ * Recovered (the reference's table, run in its code): on.
+ */
+ref_safe_square_own: boolean, 
+/**
+ * A moved piece that was already strongly threatened is no sacrifice when the mover's king
+ * is in check: the reference's strongly-threatened set holds a king in check, at the king's
+ * value, so its "another piece worth as much was threatened too" test rejects such a move.
+ * Recovered: on.
+ */
+ref_threatened_king: boolean, };

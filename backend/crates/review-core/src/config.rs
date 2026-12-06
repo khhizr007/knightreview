@@ -142,6 +142,17 @@ pub struct BrilliantConfig {
     /// In the left-standing sacrifice test, the threats the move created exclude only the
     /// SEE-threateners of the sacrificed square, not every geometric attacker.
     pub ref_created_see_threats: bool,
+    /// "Had a safe square" reads the reference's whole safe-square table, which also holds the
+    /// square the piece stands on when no capture there wins material (it is not SEE-threatened).
+    /// Off: only the squares the piece could move to count, so a piece that is safe where it
+    /// stands but has nowhere safe to go counts as doomed and giving it up is no sacrifice.
+    /// Recovered (the reference's table, run in its code): on.
+    pub ref_safe_square_own: bool,
+    /// A moved piece that was already strongly threatened is no sacrifice when the mover's king
+    /// is in check: the reference's strongly-threatened set holds a king in check, at the king's
+    /// value, so its "another piece worth as much was threatened too" test rejects such a move.
+    /// Recovered: on.
+    pub ref_threatened_king: bool,
 }
 
 /// Great detection. A Great move is a Best or Excellent move that is
@@ -177,6 +188,13 @@ pub struct GreatFindConfig {
     /// this deep already picks the move as best. 0 turns it off (the default:
     /// on the calibration games depths 4 to 8 found nearly every Great move).
     pub easy_search_depth: u32,
+    /// "Easy to find" because the piece goes to its only safe square follows the reference
+    /// (`is_easy_to_find`): the move lands on the piece's only safe square. The safe-square table
+    /// holds the piece's own square when it is not SEE-threatened, so only a threatened piece
+    /// qualifies; pawns count and an even trade is safe. Off: a threatened piece other than a
+    /// pawn whose only legal move that cannot be won back by exchange is the move.
+    /// Recovered: on.
+    pub ref_only_safe_square: bool,
 }
 
 /// Miss-subtype detection (fallback heuristics; guards recovered).
@@ -286,6 +304,8 @@ impl Default for BrilliantConfig {
             ref_decoded_trapped: false,
             ref_relative_pin_defensible: false,
             ref_created_see_threats: true,
+            ref_safe_square_own: true,
+            ref_threatened_king: true,
         }
     }
 }
@@ -303,6 +323,7 @@ impl Default for GreatFindConfig {
             critical_max_alternative_ep: 0.80,
             critical_min_alternative_loss: 0.10,
             easy_search_depth: 0,
+            ref_only_safe_square: true,
         }
     }
 }
