@@ -1,7 +1,7 @@
 // The game list: the user's latest games from their sites, newest first, grouped by day. Tapping a
 // game opens it in place, with its final position and what to do with it (review it, open it on
 // its site), as the website's game list does.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { MiniBoard } from "../components/MiniBoard";
 import { LogoMark } from "../components/Logo";
 import { formatAccuracy } from "../lib/format";
@@ -155,7 +155,7 @@ export function Home({ profile, active }: { profile: Profile; active: boolean })
             haptic("selection");
             setOpen((o) => (o === key ? null : key));
           }}
-          onReview={(game, fresh) => nav.push({ name: "game", game, fresh })}
+          onReview={(game) => nav.push({ name: "game", game })}
           username={(g) => sites.find((s) => s.site === g.site)?.username ?? null}
         />
       </div>
@@ -175,7 +175,7 @@ function GameList({
   index: Record<string, ReviewSummary>;
   open: string | null;
   onToggle: (key: string) => void;
-  onReview: (game: OnlineGame, fresh: boolean) => void;
+  onReview: (game: OnlineGame) => void;
   username: (g: OnlineGame) => string | null;
 }) {
   const groups: { label: string; games: OnlineGame[] }[] = [];
@@ -185,6 +185,8 @@ function GameList({
     if (last?.label === label) last.games.push(g);
     else groups.push({ label, games: [g] });
   }
+  // Each row's place in the list, for the rows' staggered entrance.
+  let n = 0;
   return (
     <>
       {groups.map((group) => (
@@ -196,11 +198,12 @@ function GameList({
               return (
                 <GameRow
                   key={key}
+                  order={n++}
                   game={g}
                   summary={index[key] ?? null}
                   open={open === key}
                   onToggle={() => onToggle(key)}
-                  onReview={(fresh) => onReview(g, fresh)}
+                  onReview={() => onReview(g)}
                   username={username(g)}
                 />
               );
@@ -214,6 +217,7 @@ function GameList({
 
 function GameRow({
   game,
+  order,
   summary,
   open,
   onToggle,
@@ -221,10 +225,12 @@ function GameRow({
   username,
 }: {
   game: OnlineGame;
+  /** Its place in the list (the first rows come in one after another). */
+  order: number;
   summary: ReviewSummary | null;
   open: boolean;
   onToggle: () => void;
-  onReview: (fresh: boolean) => void;
+  onReview: () => void;
   username: string | null;
 }) {
   const outcome = outcomeFor(game);
@@ -235,7 +241,7 @@ function GameRow({
     .filter(Boolean)
     .join(" · ");
   return (
-    <li className={`m-game ${open ? "is-open" : ""}`}>
+    <li className={`m-game ${open ? "is-open" : ""}`} style={{ "--i": Math.min(order, 10) } as CSSProperties}>
       <button type="button" className="m-game__row" aria-expanded={open} onClick={onToggle}>
         <span className={`m-result m-result--${outcome ?? "none"}`} aria-label={outcome ?? "No result"}>
           {outcome ? OUTCOME[outcome] : "–"}
@@ -272,7 +278,7 @@ function GameDetails({
 }: {
   game: OnlineGame;
   summary: ReviewSummary | null;
-  onReview: (fresh: boolean) => void;
+  onReview: () => void;
   username: string | null;
 }) {
   const fen = useMemo(() => finalFen(game.pgn), [game.pgn]);
@@ -307,20 +313,9 @@ function GameDetails({
         </div>
       </div>
       <div className="m-details__actions">
-        {summary ? (
-          <>
-            <button type="button" className="m-btn m-btn--primary" onClick={() => onReview(false)}>
-              Open review
-            </button>
-            <button type="button" className="m-btn m-btn--quiet" onClick={() => onReview(true)}>
-              Review again
-            </button>
-          </>
-        ) : (
-          <button type="button" className="m-btn m-btn--primary" onClick={() => onReview(false)}>
-            Review game
-          </button>
-        )}
+        <button type="button" className="m-btn m-btn--primary" onClick={onReview}>
+          {summary ? "Open review" : "Review game"}
+        </button>
       </div>
     </div>
   );

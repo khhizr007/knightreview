@@ -19,7 +19,7 @@ import { kingSquare, kingSquareToMove, uciSquares } from "../lib/fen";
 import { CLASSIFICATIONS, formatEvalPill, moveNumberLabel } from "../lib/format";
 import { reviewHash } from "../lib/hash";
 import { materialFromFen } from "../lib/material";
-import { expectedPointsFor, hintLadder, hintStep, judgeRetry, type RetryAnswer } from "../lib/retry";
+import { attemptVerdict, bestMoveExplanation, expectedPointsFor, hintLadder, hintStep, judgeRetry, type RetryAnswer } from "../lib/retry";
 import { fenAt, nextPlyAt, plyAt, stepFiltered, type MoveFilter } from "../lib/review";
 import { moveSound, navigationSounds, playSounds, retrySound, sanFlags, sidelineSounds } from "../lib/sound";
 import type { Arrow, BoardBadge, BoardEndMark, BoardMoves, BoardPromotion } from "../components/BoardView";
@@ -66,6 +66,10 @@ interface Retry {
   status: "trying" | "wrong" | "correct" | "revealed";
   /** SAN of the last wrong attempt when the engine lines know it. */
   attempt: string | null;
+  /** How the last wrong attempt compares: the game's own move, a near miss, or not it. */
+  verdict: "played" | "close" | "wrong" | null;
+  /** Wrong attempts so far (each one restarts the board's shake). */
+  tries: number;
   /** Rungs of the hint ladder shown so far. */
   hint: number;
   /** The accepted move once solved: the best move, or one close enough to it. */
@@ -79,6 +83,8 @@ const BEST_ARROW = "rgba(129, 182, 76, 0.9)";
 const SUGGEST_ARROW = "rgba(92, 139, 176, 0.85)";
 const PREVIEW_TINT = "rgba(255, 196, 64, 0.5)";
 const HINT_SQUARE: CSSProperties = { boxShadow: "inset 0 0 0 4px rgba(255, 196, 64, 0.95)", background: "rgba(255, 196, 64, 0.25)" };
+/** The retry's last hint: the piece to move, in white so it shows on either square colour. */
+const PIECE_SQUARE: CSSProperties = { boxShadow: "inset 0 0 0 4px rgba(255, 255, 255, 0.95)", background: "rgba(255, 196, 64, 0.45)" };
 const MARK_SQUARE: CSSProperties = { boxShadow: "inset 0 0 0 4px rgba(250, 65, 45, 0.8)", background: "rgba(250, 65, 45, 0.2)" };
 const NO_SENTENCES: Sentence[] = [];
 /**
@@ -242,7 +248,7 @@ export function useReviewController({ review, reviewId, initialPly = null, syncU
     coachSearches,
   );
   const liveLines = live.analysis?.lines ?? [];
-  const judgedOf = useSidelineJudge(reviewId, sideline, live, shownOver);
+  const { judgedOf, unavailable: judgeUnavailable } = useSidelineJudge(reviewId, review, sideline, live, shownOver);
   const shownJudged = sideline && shownMove ? judgedOf(sideline.fromPly, sideline.moves.slice(0, sideline.cursor)) : undefined;
   const shownClass = shownJudged?.judgement.classification ?? null;
   const shownMover: Side = shownFrom?.split(" ")[1] === "b" ? "black" : "white";
@@ -492,7 +498,13 @@ export function useReviewController({ review, reviewId, initialPly = null, syncU
     if (soundOn) playSounds(["incorrect"]);
     const uci = `${from}${to}`;
     const known = current.lines.find((l) => l.moves[0]?.uci.startsWith(uci))?.moves[0]?.san ?? null;
-    setRetry({ ...activeRetry, status: "wrong", attempt: known ?? (current.uci.startsWith(uci) ? current.san : null) });
+    setRetry({
+      ...activeRetry,
+      status: "wrong",
+      attempt: known ?? (current.uci.startsWith(uci) ? current.san : null),
+      verdict: attemptVerdict(current, review.rating_used, from, to),
+      tries: activeRetry.tries + 1,
+    });
     return false;
   };
 
@@ -575,9 +587,9 @@ export function useReviewController({ review, reviewId, initialPly = null, syncU
         styles[sq.to] = tint(color, 60);
         badge = { square: sq.to, classification: best ? "best" : "excellent" };
       } else {
-        // Hint ladder: the squares of every area rung shown so far.
+        // Hint ladder: the squares of every hint shown so far; the piece to move stands out.
         for (const rung of ladder.slice(0, activeRetry.hint)) {
-          if (rung.kind === "area") for (const s of rung.squares) styles[s] = HINT_SQUARE;
+          for (const s of rung.squares) styles[s] = rung.kind === "piece" ? PIECE_SQUARE : HINT_SQUARE;
         }
       }
       return out();
@@ -720,9 +732,16 @@ export function useReviewController({ review, reviewId, initialPly = null, syncU
         answer && !answer.best ? (current.lines.find((l) => l.moves[0]?.uci === answer.move.uci)?.eval ?? null) : current.eval_best;
       const step = hintStep(activeRetry.hint, ladder);
       const reveal = () => setRetry({ ...activeRetry, status: "revealed" });
+      // Once solved: the coach's sentence on the best move's idea, and its line to watch.
+      const why = retrySolved && (!answer || answer.best) ? bestMoveExplanation(current) : { sentence: null, line: null };
+      const whySentence = why.sentence !== null ? current.coach?.sentences[why.sentence] : undefined;
+      const whyLine = why.line !== null ? current.coach?.show_lines[why.line] : undefined;
       const actions: CoachAction[] = retrySolved
         ? [
             { label: "Back", icon: Icons.back, onClick: () => setRetry(null) },
+            ...(whyLine && why.line !== null
+              ? [{ label: "Why", icon: Icons.bulb, onClick: () => openShowLine(why.line!), hint: whyLine.label }]
+              : []),
             { label: "Next", icon: Icons.next, onClick: advance, primary: true },
           ]
         : [
@@ -731,7 +750,7 @@ export function useReviewController({ review, reviewId, initialPly = null, syncU
               icon: step.reveal ? Icons.eye : Icons.bulb,
               onClick: step.reveal ? reveal : () => setRetry({ ...activeRetry, hint: activeRetry.hint + 1 }),
               pressed: activeRetry.hint > 0 && !step.reveal,
-              hint: step.reveal ? "Show the answer" : "Get a hint without giving the move away",
+              hint: step.reveal ? "Show the answer" : `Get a hint without giving the move away (${step.left} left)`,
             },
             ...(step.reveal ? [] : [{ label: "Show", icon: Icons.eye, onClick: reveal, hint: "Show the answer" }]),
             { label: "Cancel", onClick: () => setRetry(null) },
@@ -768,30 +787,45 @@ export function useReviewController({ review, reviewId, initialPly = null, syncU
               {retrySolved && solvedEval && <EvalPill value={solvedEval} />}
             </div>
             <div className="coach__body">
-              {activeRetry.status === "trying" && (
+              {activeRetry.status === "trying" && activeRetry.hint === 0 && (
                 <p>
                   Instead of {moveNumberLabel(current.move_number, current.mover)} {current.san}, drag a{" "}
                   {current.mover === "white" ? "white" : "black"} piece to play the move you think is best.
                 </p>
               )}
               {activeRetry.status === "wrong" && (
-                <p className="retry-wrong">
-                  {activeRetry.attempt ? `${activeRetry.attempt} isn't the best move here.` : "That's not the best move."} Try again
-                  {activeRetry.hint > 0 ? "." : ", or ask for a hint."}
+                <p className="retry-wrong" key={`wrong-${activeRetry.tries}`}>
+                  {activeRetry.verdict === "played"
+                    ? "That's the move you played. Look for something better."
+                    : activeRetry.verdict === "close" && activeRetry.attempt
+                      ? `Close! ${activeRetry.attempt} is a good move, but there's a better one.`
+                      : activeRetry.attempt
+                        ? `${activeRetry.attempt} isn't the best move here.`
+                        : "That's not the best move."}{" "}
+                  {activeRetry.hint < ladder.length ? (activeRetry.hint > 0 ? "Try again, or take another hint." : "Try again, or ask for a hint.") : "Try again."}
                 </p>
               )}
-              {!retrySolved &&
-                ladder.slice(0, activeRetry.hint).map((rung) => (
-                  <p key={rung.kind} className="retry-hint">
-                    {Icons.bulb}
-                    {rung.text}
-                  </p>
-                ))}
+              {!retrySolved && activeRetry.hint > 0 && (
+                <ol className="retry-hints">
+                  {ladder.slice(0, activeRetry.hint).map((rung, i) => (
+                    <li key={rung.kind} className={`retry-hint retry-hint--${rung.kind} ${i === activeRetry.hint - 1 ? "is-new" : ""}`}>
+                      {Icons.bulb}
+                      <span>
+                        <span className="retry-hint__n">
+                          Hint {i + 1} of {ladder.length}
+                        </span>
+                        {rung.text}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
               {answer && !answer.best && (
                 <p>
                   It is close enough to the engine's top move, <San san={bestMove.san} side={current.mover} />.
                 </p>
               )}
+              {whySentence && <CoachSentence index={why.sentence!} sentence={whySentence} />}
               {retrySolved && solvedEval && (
                 <p>
                   It keeps the evaluation at {formatEvalPill(solvedEval)} instead of {formatEvalPill(current.eval_after)}.
@@ -880,7 +914,11 @@ export function useReviewController({ review, reviewId, initialPly = null, syncU
               {sidelineBar && <EvalPill value={sidelineBar.eval} />}
             </div>
             <div className="coach__body">
-              {!shownJudged && !shownOver && live.status !== "error" && <p className="coach__note">Judging the move…</p>}
+              {!shownJudged && !shownOver && live.status !== "error" && (
+                <p className="coach__note">
+                  {judgeUnavailable ? "This move can't be graded right now. The engine's lines still work." : "Judging the move…"}
+                </p>
+              )}
               {live.status === "error" && (
                 <p className="coach__note">The engine could not start in this browser{live.error ? ` (${live.error})` : ""}.</p>
               )}
@@ -977,7 +1015,7 @@ export function useReviewController({ review, reviewId, initialPly = null, syncU
           icon: Icons.retry,
           onClick: () => {
             closePreview();
-            setRetry({ ply: current.ply, status: "trying", attempt: null, hint: 0, answer: null });
+            setRetry({ ply: current.ply, status: "trying", attempt: null, verdict: null, tries: 0, hint: 0, answer: null });
           },
           hint: "Try to find the best move yourself",
         });

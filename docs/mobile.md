@@ -25,7 +25,7 @@ native haptics plugin.
 | Screen | What it does |
 |---|---|
 | Setup | First run only. "Where do you play?": Chess.com, Lichess or both. Each username is checked on its site as you type, with the avatar and main rating shown when found. |
-| Games | The latest 30 games per site, newest first, grouped by day, with filter chips for the time controls you play. Tap a game and it opens in place: final position, how it ended, the opening, your side, and **Review game** (or **Open review** and **Review again** once reviewed). Pull down to refresh. A reviewed game shows your accuracy in its row. |
+| Games | The latest 30 games per site, newest first, grouped by day, with filter chips for the time controls you play. Tap a game and it opens in place: final position, how it ended, the opening, your side, and **Review game** (or **Open review** once reviewed). Pull down to refresh. A reviewed game shows your accuracy in its row. |
 | Reviewing | The board replays the game as the server checks positions, under the coach's progress note. Leaving cancels the run, so the engine is free. |
 | Report | The coach's verdict, both players' accuracy (yours on the left), the evaluation graph (tap to open a move), the moves by class (tap a count to open the first), phase grades and takeaways. **Start Review** is docked at the bottom. |
 | Review | See below. |
@@ -98,6 +98,29 @@ The rules, as in the reference app:
 - Patterns play only on phones that support every primitive (Android 12 and newer with a capable
   motor).
 
+## Launch
+
+Android's launch screen shows the logo tile (`android/app/src/main/res/drawable/kr_splash_icon.xml`, a
+vector, so it is sharp on every screen) on the app's page colour. `MainActivity` keeps it up until the page
+has drawn the same tile in the same place (`LaunchPlugin`, at most 3 s), then removes it at once, so the
+hand-over is invisible. The page then animates it (`src/mobile/Launch.tsx`, about a second): the knight
+hops and lands, a ring ripples out, the name rises in, and the tile flies into the game list's top bar
+while the list's rows come in one after another. With reduced motion it simply fades.
+
+## Retry hints
+
+A retry gives up to three hints, each leaving less to find, and none names the move (`src/lib/retry.ts`):
+
+1. The goal, from the coach's events for the move, most important first: a mate ("There's a forced mate
+   in 3. Start by looking at checks."), material to win, a threat to meet ("They're threatening a fork.
+   Stop it."), a check to get out of, a sacrifice, a tactic, a trade, a quieter improvement ("Your king
+   would be safer castled."), or what the played move allowed.
+2. Where: the motif and the squares it is about, lit in amber.
+3. Which piece: the best move's piece, ringed in white.
+
+A wrong try says whether it was the move played in the game or a near miss, and the board shakes. Once
+solved, the coach's sentence on the best move shows, with **Why** to watch its line.
+
 ## Sounds
 
 The app plays its own sounds, not the website's pack (`frontend/public/sounds/`): `frontend/app-sounds/`,
@@ -138,9 +161,15 @@ The table is data in `src/platform/haptics.ts`; the plugin is
 ## What the app keeps, and where it talks to
 
 - Usernames, settings and the last game list: on the phone (localStorage).
-- Finished reviews: on the phone (IndexedDB), the latest 60. The server deletes a review after a day, so
-  an older review still opens, but exploring your own moves in it needs a fresh run; the app says so and
-  offers **Review again**.
+- Finished reviews: on the phone (IndexedDB), gzipped, kept until the user deletes them (Settings →
+  Saved reviews shows how many and their size). A review is about 350 kB of JSON and 40 to 45 kB
+  gzipped (measured on five real 14- to 37-move games: 21 to 47 kB), so 1,000 reviews take about 45 MB.
+  The app asks the WebView to keep its storage (`navigator.storage.persist()`); if the phone runs out of
+  space, the oldest tenth of the reviews make room for a new one.
+- Explored moves are graded by the server. It keeps a review for a day; after that the app sends the
+  review along with the move (`POST /api/judge`: the game up to the branch, without the moves' engine
+  lines and notes, 6 kB at the first move to about 80 kB at the end of a 37-move game), and nothing is
+  stored. A server without that endpoint leaves the move ungraded, with the engine's lines still shown.
 - Network: Chess.com and Lichess public APIs for games and usernames, and `https://knightreview.online`
   for reviews. Requests go through Capacitor's native HTTP (`CapacitorHttp`), so the server needs no
   CORS change.

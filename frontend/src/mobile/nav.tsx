@@ -7,8 +7,8 @@ import type { OnlineGame } from "../lib/onlineGames";
 export type Route =
   | { name: "setup" }
   | { name: "home" }
-  /** A game's review: the saved one when there is one, unless `fresh` asks for a new run. */
-  | { name: "game"; game: OnlineGame; fresh?: boolean }
+  /** A game's review: the saved one when the phone has it, else a fresh run. */
+  | { name: "game"; game: OnlineGame }
   | { name: "settings" };
 
 export interface Nav {

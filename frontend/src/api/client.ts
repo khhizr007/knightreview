@@ -5,6 +5,7 @@ import type { CreateReviewRequest } from "./generated/CreateReviewRequest";
 import type { Defaults } from "./generated/Defaults";
 import type { Health } from "./generated/Health";
 import type { JudgeMoveRequest } from "./generated/JudgeMoveRequest";
+import type { JudgeWithReviewRequest } from "./generated/JudgeWithReviewRequest";
 import type { ParseResponse } from "./generated/ParseResponse";
 import type { PositionAnalysisResponse } from "./generated/PositionAnalysisResponse";
 import type { ReviewResult } from "./generated/ReviewResult";
@@ -82,4 +83,6 @@ export const api = {
   /** Classifies a sideline move with the review's rules, from the browser engine's lines. */
   judgeMove: (id: string, req: JudgeMoveRequest, signal?: AbortSignal) =>
     request<SidelineJudgement>("POST", `/api/reviews/${encodeURIComponent(id)}/judge`, req, signal),
+  /** As `judgeMove`, sending the review along: for a review the server no longer keeps. */
+  judgeWithReview: (req: JudgeWithReviewRequest, signal?: AbortSignal) => request<SidelineJudgement>("POST", "/api/judge", req, signal),
 };

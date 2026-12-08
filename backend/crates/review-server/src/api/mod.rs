@@ -53,6 +53,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/reviews/{id}/result", get(review_result))
         .route("/api/reviews/{id}/plies/{ply}", get(review_ply))
         .route("/api/reviews/{id}/judge", post(judge_sideline_move))
+        .route("/api/judge", post(judge_with_review))
         .route("/api/positions/analyze", post(analyze_position))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)
@@ -495,6 +496,37 @@ async fn judge_sideline_move(
 ) -> Result<Json<SidelineJudgement>, ApiError> {
     let Json(req) = body?;
     let review = completed(&state, &id).await?;
+    judge(&review, &state.openings, req, false).map(Json)
+}
+
+/// A sideline move to judge, with the review it branches from. The phone app keeps its reviews
+/// after the server has deleted them (a day), and sends the review along to have moves judged.
+#[derive(Deserialize, TS)]
+#[ts(export)]
+pub struct JudgeWithReviewRequest {
+    /// The review, as `GET /api/reviews/{id}/result` returned it. Only the game, the settings,
+    /// the config and the plies up to `from_ply` are read; later plies may be left out.
+    pub review: ReviewResult,
+    #[serde(flatten)]
+    #[ts(flatten)]
+    pub request: JudgeMoveRequest,
+}
+
+/// As `POST /api/reviews/{id}/judge`, for a review the client sends itself. Nothing is stored.
+async fn judge_with_review(
+    State(state): State<AppState>,
+    body: Result<Json<JudgeWithReviewRequest>, JsonRejection>,
+) -> Result<Json<SidelineJudgement>, ApiError> {
+    let Json(JudgeWithReviewRequest { review, request }) = body?;
+    judge(&review, &state.openings, request, true).map(Json)
+}
+
+fn judge(
+    review: &ReviewResult,
+    openings: &OpeningBook,
+    req: JudgeMoveRequest,
+    sent: bool,
+) -> Result<SidelineJudgement, ApiError> {
     let before = req
         .before
         .into_iter()
@@ -523,20 +555,20 @@ async fn judge_sideline_move(
         previous_ep_lost: req.previous_ep_lost,
         threats,
     };
-    judge_sideline(&review, &state.openings, &request)
-        .map(Json)
-        .map_err(|e| match e {
-            JudgeError::Replay => ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "replay_failed",
-                e.to_string(),
-            ),
-            JudgeError::BadPly(_) => ApiError::bad_request("invalid_ply", e.to_string()),
-            JudgeError::BadLength => ApiError::bad_request("invalid_moves", e.to_string()),
-            JudgeError::IllegalMove(_) => ApiError::bad_request("illegal_move", e.to_string()),
-            JudgeError::BadLines => ApiError::bad_request("invalid_lines", e.to_string()),
-            JudgeError::MissingAfter => ApiError::bad_request("missing_after", e.to_string()),
-        })
+    judge_sideline(review, openings, &request).map_err(|e| match e {
+        // A stored review that does not replay is the server's fault; a sent one, the client's.
+        JudgeError::Replay if sent => ApiError::bad_request("invalid_review", e.to_string()),
+        JudgeError::Replay => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "replay_failed",
+            e.to_string(),
+        ),
+        JudgeError::BadPly(_) => ApiError::bad_request("invalid_ply", e.to_string()),
+        JudgeError::BadLength => ApiError::bad_request("invalid_moves", e.to_string()),
+        JudgeError::IllegalMove(_) => ApiError::bad_request("illegal_move", e.to_string()),
+        JudgeError::BadLines => ApiError::bad_request("invalid_lines", e.to_string()),
+        JudgeError::MissingAfter => ApiError::bad_request("missing_after", e.to_string()),
+    })
 }
 
 // ---------------------------------------------------------------- positions

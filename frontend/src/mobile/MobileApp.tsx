@@ -9,6 +9,7 @@ import { isNative } from "../platform/native";
 import { loadProfile, type Profile } from "../platform/storage";
 import { GameFlow } from "./GameFlow";
 import { Home } from "./Home";
+import { Launch } from "./Launch";
 import { NavContext, type Nav, type Route } from "./nav";
 import { Settings } from "./Settings";
 import { Setup } from "./Setup";
@@ -21,8 +22,14 @@ interface Entry {
 }
 
 let nextId = 1;
+/** The launch plays once per start of the app, not when the app's screens remount. */
+let launched = false;
 
 export function MobileApp() {
+  const [launching, setLaunching] = useState(() => !launched);
+  useEffect(() => {
+    launched = true;
+  }, []);
   const [profile, setProfile] = useState<Profile | null>(loadProfile);
   const [stack, setStack] = useState<Entry[]>(() => [{ route: loadProfile() ? { name: "home" } : { name: "setup" }, id: nextId++ }]);
   const [direction, setDirection] = useState<"push" | "pop">("push");
@@ -92,7 +99,7 @@ export function MobileApp() {
       case "home":
         return profile ? <Home profile={profile} active={active} /> : <Setup />;
       case "game":
-        return <GameFlow game={route.game} fresh={route.fresh} />;
+        return <GameFlow game={route.game} />;
       case "settings":
         return <Settings onProfileChange={() => setProfile(loadProfile())} />;
     }
@@ -102,7 +109,7 @@ export function MobileApp() {
     <NavContext.Provider value={nav}>
       <PieceDefs />
       <ClassificationIconDefs />
-      <div className="m-app">
+      <div className={`m-app ${launching ? "m-app--launch" : ""}`}>
         {stack.map((entry, i) => {
           const active = i === stack.length - 1;
           return (
@@ -111,6 +118,7 @@ export function MobileApp() {
             </div>
           );
         })}
+        {launching && <Launch onDone={() => setLaunching(false)} />}
       </div>
     </NavContext.Provider>
   );

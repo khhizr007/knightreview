@@ -1,6 +1,6 @@
-// What the app keeps on the phone: the user's usernames, the last game list, and finished reviews
-// (the server forgets a review after a day, the phone keeps it). Small things live in localStorage,
-// reviews in IndexedDB. Nothing here leaves the phone.
+// What the app keeps on the phone: the user's usernames, the last game list, and finished reviews,
+// kept for good (the server forgets a review after a day). Small things live in localStorage,
+// reviews in IndexedDB, gzipped. Nothing here leaves the phone.
 import type { ReviewResult } from "../api/generated/ReviewResult";
 import type { Side } from "../api/generated/Side";
 import type { OnlineGame, Site } from "../lib/onlineGames";
@@ -76,21 +76,65 @@ export const gameKey = (g: Pick<OnlineGame, "site" | "id">) => `${g.site}:${g.id
 
 /** What the game list needs to know about a saved review, without loading it. */
 export interface ReviewSummary {
-  /** The review's id on the server (exploring sidelines needs it, while the server still has it). */
+  /** The review's id on the server, which keeps it for a day (explored moves are judged against it; later, the phone sends the review along). */
   id: string;
   savedAt: number;
   side: Side | null;
   accuracy: { white: number | null; black: number | null };
+  /** Bytes it takes on the phone (unknown for reviews saved before sizes were kept). */
+  bytes?: number;
 }
 
 const INDEX = "kr.reviews";
-/** Reviews kept on the phone; the oldest go first (a 40-move game is about 0.25 MB). */
-const KEEP = 60;
-/** The server keeps a finished review for a day; a little less, to be safe. */
-export const SERVER_KEEPS_MS = 20 * 60 * 60 * 1000;
 
 export function reviewIndex(): Record<string, ReviewSummary> {
   return readJson<Record<string, ReviewSummary>>(INDEX, {});
+}
+
+/** How many reviews the phone keeps, and the space they take (reviews saved before sizes were kept count as 0). */
+export function reviewStorage(): { count: number; bytes: number } {
+  const all = Object.values(reviewIndex());
+  return { count: all.length, bytes: all.reduce((n, s) => n + (s.bytes ?? 0), 0) };
+}
+
+/* A review is kept gzipped: a 35-move game's review is about 350 kB of JSON and about 40 kB
+ * gzipped, so a thousand reviews take some 40 MB. Reviews are kept until the app is removed. */
+
+/** A gzipped review as stored. Plain objects are reviews saved before compression. */
+interface Packed {
+  kr: "gzip-json";
+  data: ArrayBuffer;
+}
+
+function isPacked(v: unknown): v is Packed {
+  return typeof v === "object" && v !== null && (v as Packed).kr === "gzip-json" && (v as Packed).data instanceof ArrayBuffer;
+}
+
+/** The review gzipped, where the WebView can (CompressionStream, Chrome 80+); else as it is. */
+export async function packReview(result: ReviewResult): Promise<{ value: Packed | ReviewResult; bytes: number }> {
+  const json = JSON.stringify(result);
+  if (typeof CompressionStream === "undefined") return { value: result, bytes: json.length };
+  const stream = new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"));
+  const data = await new Response(stream).arrayBuffer();
+  return { value: { kr: "gzip-json", data }, bytes: data.byteLength };
+}
+
+export async function unpackReview(value: unknown): Promise<ReviewResult | null> {
+  if (!isPacked(value)) return (value as ReviewResult | undefined) ?? null;
+  const stream = new Blob([value.data]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return JSON.parse(await new Response(stream).text()) as ReviewResult;
+}
+
+/**
+ * Asks the WebView to keep the app's storage under disk pressure (it may otherwise clear "best
+ * effort" storage). Once is enough; the answer is remembered by the WebView.
+ */
+function persistStorage() {
+  try {
+    void navigator.storage?.persist?.().catch(() => false);
+  } catch {
+    // Not available: storage stays best effort, which an installed app rarely loses.
+  }
 }
 
 const DB = "knightreview";
@@ -118,35 +162,63 @@ function tx<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<
   );
 }
 
-/** Saves a finished review for a game, and forgets the oldest beyond `KEEP`. */
+/** Saves a finished review for a game. If the phone is out of space, the oldest reviews make room. */
 export async function saveReview(key: string, id: string, side: Side | null, result: ReviewResult) {
+  persistStorage();
+  let value: Packed | ReviewResult = result;
+  let bytes = 0;
+  try {
+    ({ value, bytes } = await packReview(result));
+  } catch {
+    // Kept uncompressed.
+  }
   const index = reviewIndex();
   index[key] = {
     id,
     savedAt: Date.now(),
     side,
     accuracy: { white: result.white.accuracy.overall, black: result.black.accuracy.overall },
+    bytes,
   };
-  const old = Object.entries(index)
-    .sort((a, b) => b[1].savedAt - a[1].savedAt)
-    .slice(KEEP)
-    .map(([k]) => k);
-  for (const k of old) delete index[k];
-  writeJson(INDEX, index);
-  try {
-    await tx("readwrite", (s) => {
-      s.put(result, key);
-      for (const k of old) s.delete(k);
-    });
-  } catch {
-    // Without IndexedDB the review is simply not kept.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    // After a failed write, the oldest tenth of the other reviews go, then the write is tried again.
+    const drop =
+      attempt === 0
+        ? []
+        : Object.entries(index)
+            .filter(([k]) => k !== key)
+            .sort((a, b) => a[1].savedAt - b[1].savedAt)
+            .slice(0, Math.max(1, Math.ceil(Object.keys(index).length / 10)))
+            .map(([k]) => k);
+    for (const k of drop) delete index[k];
+    try {
+      await tx("readwrite", (s) => {
+        s.put(value, key);
+        for (const k of drop) s.delete(k);
+      });
+      writeJson(INDEX, index);
+      return;
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === "QuotaExceededError")) break;
+    }
   }
+  // Without IndexedDB the review is simply not kept.
 }
 
 export async function loadReview(key: string): Promise<ReviewResult | null> {
   try {
-    return ((await tx<ReviewResult>("readonly", (s) => s.get(key))) as ReviewResult | undefined) ?? null;
+    return await unpackReview(await tx<unknown>("readonly", (s) => s.get(key)));
   } catch {
     return null;
+  }
+}
+
+/** Deletes every saved review. */
+export async function clearReviews() {
+  writeJson(INDEX, {});
+  try {
+    await tx("readwrite", (s) => s.clear());
+  } catch {
+    // Nothing kept.
   }
 }

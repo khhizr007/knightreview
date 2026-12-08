@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launch screen's icon: the app's logo tile (a white knight on green), drawn as a vector so it
+     is sharp at any size. The system shows this 288 dp drawable in a 192 dp circle; the 120 dp tile
+     sits inside that circle. The page's first frame (src/mobile/Launch.tsx) draws the same tile at
+     the same place and size, then animates it, so the hand-over cannot be seen. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+
+    <!-- The tile, lighter at the top left, as the in-app logo. -->
+    <path android:pathData="M110,84 L178,84 Q204,84 204,110 L204,178 Q204,204 178,204 L110,204 Q84,204 84,178 L84,110 Q84,84 110,84 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="122"
+                android:startY="84"
+                android:endX="166"
+                android:endY="204">
+                <item android:offset="0" android:color="#FF9CCF63" />
+                <item android:offset="0.45" android:color="#FF81B64C" />
+                <item android:offset="1" android:color="#FF5D9948" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Its bottom edge, a little darker. -->
+    <path
+        android:fillColor="#2E000000"
+        android:pathData="M84,174 L84,178 Q84,204 110,204 L178,204 Q204,204 204,178 L204,174 Q204,200 178,200 L110,200 Q84,200 84,174 Z" />
+
+    <!-- The knight: the board's piece (src/lib/pieceShapes.ts), 104 dp tall. -->
+    <group
+        android:translateX="92"
+        android:translateY="91"
+        android:scaleX="2.311"
+        android:scaleY="2.311">
+        <path
+            android:pathData="M 22,10 C 32.5,11 38.5,18 38,39 L 15,39 C 15,30 25,32.5 23,18"
+            android:strokeColor="#FF3A3632"
+            android:strokeWidth="1.5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="15"
+                    android:startY="10"
+                    android:endX="23"
+                    android:endY="39">
+                    <item android:offset="0" android:color="#FFFFFFFF" />
+                    <item android:offset="0.5" android:color="#FFF4F2EE" />
+                    <item android:offset="1" android:color="#FFCBC6BD" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M 24,18 C 24.38,20.91 18.45,25.37 16,27 C 13,29 13.18,31.34 11,31 C 9.958,30.06 12.41,27.96 11,28 C 10,28 11.19,29.23 10,30 C 9,30 5.997,31 6,26 C 6,24 12,14 12,14 C 12,14 13.89,12.1 14,10.5 C 13.27,9.506 13.5,8.5 13.5,7.5 C 14.5,6.5 16.5,10 16.5,10 L 18.5,10 C 18.5,10 19.28,8.008 21,7 C 22,7 22,10 22,10"
+            android:strokeColor="#FF3A3632"
+            android:strokeWidth="1.5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="6"
+                    android:startY="7"
+                    android:endX="14"
+                    android:endY="31">
+                    <item android:offset="0" android:color="#FFFFFFFF" />
+                    <item android:offset="0.5" android:color="#FFF4F2EE" />
+                    <item android:offset="1" android:color="#FFCBC6BD" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- The nostril and the eye. -->
+        <path
+            android:fillColor="#FF3A3632"
+            android:strokeColor="#FF3A3632"
+            android:strokeWidth="1.5"
+            android:pathData="M 9.5,25.5 A 0.5,0.5 0 1,1 8.5,25.5 A 0.5,0.5 0 1,1 9.5,25.5 Z" />
+        <group
+            android:rotation="30"
+            android:translateX="9.693"
+            android:translateY="-5.173">
+            <path
+                android:fillColor="#FF3A3632"
+                android:strokeColor="#FF3A3632"
+                android:strokeWidth="1.5"
+                android:pathData="M 15,15.5 A 0.5,1.5 0 1,1 14,15.5 A 0.5,1.5 0 1,1 15,15.5 Z" />
+        </group>
+    </group>
+</vector>

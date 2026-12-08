@@ -1,6 +1,6 @@
 // The game report on a phone: the coach's verdict, both players' accuracy, the evaluation graph, the
 // move counts by class, the phases and the takeaways, with Start Review in thumb reach.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { Classification } from "../api/generated/Classification";
 import type { Phase } from "../api/generated/Phase";
 import type { Side } from "../api/generated/Side";
@@ -10,10 +10,9 @@ import { EvalGraph } from "../components/EvalGraph";
 import { PieceIcon, San } from "../components/PieceIcon";
 import type { ReviewController } from "../hooks/useReviewController";
 import { playerName, reportHeadline } from "../lib/coach";
-import { CLASSIFICATIONS, PHASES, REPORT_ORDER, foldedReportRows, formatAccuracy, moveNumberLabel } from "../lib/format";
+import { CLASSIFICATIONS, PHASES, REPORT_ORDER, formatAccuracy, moveNumberLabel } from "../lib/format";
 import { firstPlyOf } from "../lib/review";
 import { gameTakeaways } from "../lib/takeaways";
-import { MIcons } from "./icons";
 import { TopBar } from "./ui";
 
 /** Phase accuracy shown as the class it would earn, as on the desktop report. */
@@ -28,20 +27,52 @@ function phaseGrade(acc: number): Classification {
 
 const PHASE_KEYS: Phase[] = ["opening", "middlegame", "endgame"];
 
+/** The report has played its entrance for this review: going back to it shows it as it is. */
+const shown = new WeakSet<object>();
+
+/**
+ * An accuracy that counts up to its value when the report first opens, as the reference app's
+ * report does (0.9 s, slowing at the end). Shown at once with reduced motion, or the second time.
+ */
+function CountUp({ value, from = 0, animate = true }: { value: number | null; from?: number; animate?: boolean }) {
+  const [shownValue, setShown] = useState(() => (animate && value != null ? from : value));
+  useEffect(() => {
+    if (!animate || value == null || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      setShown(value);
+      return;
+    }
+    const start = performance.now() + 250;
+    let raf = 0;
+    const tick = (now: number) => {
+      const t = Math.min(1, Math.max(0, (now - start) / 900));
+      const eased = 1 - (1 - t) ** 3;
+      setShown(from + (value - from) * eased);
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value, from, animate]);
+  return <>{formatAccuracy(shownValue)}</>;
+}
+
 export function MobileReport({ c, onBack, onStart, onReviewAt }: { c: ReviewController; onBack: () => void; onStart: () => void; onReviewAt: (ply: number) => void }) {
   const { review } = c;
   const takeaways = useMemo(() => gameTakeaways(review), [review]);
-  const [all, setAll] = useState(false);
+  // The entrance plays the first time the report opens, not when coming back from the review.
+  const [intro] = useState(() => !shown.has(review));
+  useEffect(() => {
+    shown.add(review);
+  }, [review]);
   // The user's side on the left, as the board puts it at the bottom.
   const you: Side = review.settings.player_side ?? "white";
   const sides: Side[] = you === "white" ? ["white", "black"] : ["black", "white"];
   const stats = (side: Side) => (side === "white" ? review.white : review.black);
   const count = (side: Side, cls: Classification) => stats(side).tally.find((t) => t.classification === cls)?.count ?? 0;
-  const folded = foldedReportRows((cls) => count("white", cls) + count("black", cls));
-  const rows = REPORT_ORDER.filter((cls) => all || !folded.has(cls));
+  // Every class, zeros included, as the reference app's report lists them.
+  const rows = REPORT_ORDER;
 
   return (
-    <div className="m-screen-body m-report">
+    <div className={`m-screen-body m-report ${intro ? "m-report--intro" : ""}`}>
       <TopBar title="Game Report" onBack={onBack} />
       <div className="m-report__scroll">
         <div className="m-report__coach">
@@ -60,7 +91,9 @@ export function MobileReport({ c, onBack, onStart, onReviewAt }: { c: ReviewCont
                 </span>
                 <span className="m-player__name">{playerName(review, side)}</span>
                 <span className="m-player__elo">{s.elo ?? " "}</span>
-                <span className={`m-player__acc m-player__acc--${side}`}>{formatAccuracy(s.accuracy.overall)}</span>
+                <span className={`m-player__acc m-player__acc--${side}`}>
+                  <CountUp value={s.accuracy.overall} animate={intro} />
+                </span>
                 <span className="m-player__caption">Accuracy</span>
               </div>
             );
@@ -73,8 +106,8 @@ export function MobileReport({ c, onBack, onStart, onReviewAt }: { c: ReviewCont
         </section>
 
         <section className="m-card m-tally" aria-label="Moves by class">
-          {rows.map((cls) => (
-            <div key={cls} className="m-tally__row">
+          {rows.map((cls, row) => (
+            <div key={cls} className="m-tally__row" style={{ "--i": row } as CSSProperties}>
               {sides.map((side, i) => {
                 const n = count(side, cls);
                 const ply = n > 0 ? firstPlyOf(review, side, cls) : null;
@@ -114,12 +147,6 @@ export function MobileReport({ c, onBack, onStart, onReviewAt }: { c: ReviewCont
               </span>
             </div>
           ))}
-          {folded.size > 0 && (
-            <button type="button" className="m-tally__more" aria-expanded={all} onClick={() => setAll((a) => !a)}>
-              {all ? "Show fewer" : "Show every class"}
-              <span className={all ? "is-up" : ""}>{MIcons.chevronDown}</span>
-            </button>
-          )}
         </section>
 
         <section className="m-card m-phases" aria-label="Phases">

@@ -2,7 +2,7 @@
 // the players and a thin evaluation strip, then the coach, then the moves and the buttons in thumb
 // reach. The coach sits under the board so a finger tapping a phrase in it ("the knight on f3")
 // never covers the arrows that phrase draws on the board.
-import { useEffect, useRef, useState, type MutableRefObject, type TouchEvent as ReactTouchEvent } from "react";
+import { useEffect, useRef, useState, type MutableRefObject, type RefObject, type TouchEvent as ReactTouchEvent } from "react";
 import type { Side } from "../api/generated/Side";
 import { BoardView } from "../components/BoardView";
 import { LiveLines, type CoachAction } from "../components/Coach";
@@ -22,9 +22,6 @@ import { IconButton, Sheet, SwitchRow, TopBar } from "./ui";
 interface Props {
   c: ReviewController;
   onBack: () => void;
-  /** The server no longer has this review, so explored moves cannot be judged. */
-  stale: boolean;
-  onRerun: () => void;
 }
 
 /** Primary actions that move on, drawn with the forward chevron. */
@@ -72,7 +69,7 @@ function usePhraseTip(ply: number, hasPhrases: boolean): [boolean, () => void] {
   return [shown, done];
 }
 
-export function MobileReview({ c, onBack, stale, onRerun }: Props) {
+export function MobileReview({ c, onBack }: Props) {
   const { review } = c;
   const [menu, setMenu] = useState(false);
   const [haptics, setHaptics] = useState(hapticsEnabled);
@@ -119,6 +116,17 @@ export function MobileReview({ c, onBack, stale, onRerun }: Props) {
   const hasPhrases =
     coach?.kind === "move" && !!c.current?.coach?.sentences.some((s) => s.fragments.some((f) => f.arrows.length > 0 || f.squares.length > 0));
   const [tip, tipDone] = usePhraseTip(c.ply, hasPhrases);
+  // Which way the last step went, so the coach's note slides in from that side (set while
+  // rendering, React's pattern for state that follows a prop, so the note mounts with it).
+  const [prevPly, setPrevPly] = useState(c.ply);
+  const [back, setBack] = useState(false);
+  if (c.ply !== prevPly) {
+    setPrevPly(c.ply);
+    setBack(c.ply < prevPly);
+  }
+  const boardBox = useRef<HTMLDivElement>(null);
+  const coachZone = useRef<HTMLElement>(null);
+  useRetryMotion(c, boardBox, coachZone);
 
   return (
     <div className="m-screen-body m-review">
@@ -140,7 +148,7 @@ export function MobileReview({ c, onBack, stale, onRerun }: Props) {
       <section className="m-review__board" aria-label="Board">
         {strip(c.top)}
         <EvalStrip whiteExpectedPoints={evalShown?.ep ?? null} evaluation={evalShown?.eval ?? null} />
-        <div className="m-boardbox">
+        <div className="m-boardbox" ref={boardBox}>
           <BoardView
             fen={c.displayFen}
             flipped={c.boardFlipped}
@@ -157,7 +165,8 @@ export function MobileReview({ c, onBack, stale, onRerun }: Props) {
       </section>
 
       <section
-        className={`m-review__coach m-coachzone--${coach?.kind ?? "none"}`}
+        ref={coachZone}
+        className={`m-review__coach m-coachzone--${coach?.kind ?? "none"} ${back ? "m-review__coach--back" : ""}`}
         aria-live="polite"
         aria-label="Coach"
         {...swipe}
@@ -170,14 +179,6 @@ export function MobileReview({ c, onBack, stale, onRerun }: Props) {
             Stepping through: {filterLabel}
             {Icons.close}
           </button>
-        )}
-        {stale && coach?.kind === "sideline" && !c.shownJudged && (
-          <div className="m-stale">
-            <p>Exploring needs a fresh review: the server keeps a review for a day.</p>
-            <button type="button" className="m-btn m-btn--small m-btn--primary" onClick={onRerun}>
-              Review again
-            </button>
-          </div>
         )}
         {coach?.bubble}
         {c.engineLines && c.shownMove && !c.shownOver && (
@@ -371,4 +372,54 @@ function useReviewHaptics(c: ReviewController, scrubbing: MutableRefObject<boole
     if (retry.status === "wrong") haptic("incorrect");
     else if (retry.status === "correct" && before?.status !== "correct") haptic("correct");
   }, [retry]);
+}
+
+const reduceMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+
+/**
+ * The retry's motion, as a puzzle app does it: the board shakes a little on a wrong move and
+ * glows green when the move is found, and each new hint is scrolled into view.
+ */
+function useRetryMotion(c: ReviewController, board: RefObject<HTMLDivElement | null>, coach: RefObject<HTMLElement | null>) {
+  const retry = c.retry;
+  const tries = retry?.tries ?? 0;
+  const status = retry?.status ?? null;
+  const hint = retry?.hint ?? 0;
+
+  useEffect(() => {
+    if (status !== "wrong" || tries === 0 || reduceMotion()) return;
+    const a = board.current?.animate(
+      [
+        { transform: "translateX(0)" },
+        { transform: "translateX(-7px)" },
+        { transform: "translateX(6px)" },
+        { transform: "translateX(-4px)" },
+        { transform: "translateX(2px)" },
+        { transform: "translateX(0)" },
+      ],
+      { duration: 340, easing: "ease-out" },
+    );
+    return () => a?.cancel();
+  }, [tries, status, board]);
+
+  useEffect(() => {
+    if (status !== "correct" || reduceMotion()) return;
+    const a = board.current?.animate(
+      [
+        { boxShadow: "0 0 0 0 rgba(129, 182, 76, 0)", filter: "brightness(1)" },
+        { boxShadow: "0 0 0 6px rgba(129, 182, 76, 0.85)", filter: "brightness(1.08)", offset: 0.3 },
+        { boxShadow: "0 0 0 0 rgba(129, 182, 76, 0)", filter: "brightness(1)" },
+      ],
+      { duration: 700, easing: "ease-out" },
+    );
+    return () => a?.cancel();
+  }, [status, board]);
+
+  useEffect(() => {
+    if (hint === 0) return;
+    const t = window.setTimeout(() => {
+      coach.current?.querySelector(".retry-hint.is-new")?.scrollIntoView({ block: "nearest", behavior: reduceMotion() ? "auto" : "smooth" });
+    }, 40);
+    return () => window.clearTimeout(t);
+  }, [hint, coach]);
 }

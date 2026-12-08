@@ -2,11 +2,17 @@
 import { useState } from "react";
 import { SITE_NAMES } from "../lib/onlineGames";
 import { haptic, hapticSupport, hapticsEnabled, setHapticsEnabled } from "../platform/haptics";
-import { loadProfile, profileSites } from "../platform/storage";
+import { clearReviews, loadProfile, profileSites, reviewStorage } from "../platform/storage";
 import { MIcons } from "./icons";
 import { useBackHandler, useNav } from "./nav";
 import { Setup } from "./Setup";
 import { SwitchRow, TopBar } from "./ui";
+
+/** "1.2 MB", "340 kB". */
+function formatBytes(n: number): string {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1e3))} kB`;
+}
 
 /** The review screen's own switches (useReviewController reads them when a review opens). */
 function flag(key: string, fallback: boolean): boolean {
@@ -32,6 +38,7 @@ export function Settings({ onProfileChange }: { onProfileChange: () => void }) {
   const [sound, setSound] = useState(() => flag("review.sound", true));
   const [arrow, setArrow] = useState(() => flag("review.engineArrow", true));
   const [haptics, setHaptics] = useState(hapticsEnabled);
+  const [storage, setStorage] = useState(reviewStorage);
   const profile = loadProfile();
   useBackHandler(() => {
     setEditing(false);
@@ -121,11 +128,36 @@ export function Settings({ onProfileChange }: { onProfileChange: () => void }) {
           />
         </div>
 
+        <h2 className="m-section">Saved reviews</h2>
+        <div className="m-card m-list">
+          <div className="m-row">
+            <span className="m-row__text">
+              <span className="m-row__label">{storage.count === 1 ? "1 review" : `${storage.count} reviews`}</span>
+              <span className="m-row__hint">
+                {storage.bytes > 0 ? `${formatBytes(storage.bytes)} on this phone. ` : ""}Kept until you delete them, so they open any time, even offline.
+              </span>
+            </span>
+          </div>
+          {storage.count > 0 && (
+            <button
+              type="button"
+              className="m-row m-row--button"
+              onClick={() => {
+                if (!window.confirm("Delete every saved review? The games stay in your list, and you can review them again.")) return;
+                void clearReviews().then(() => setStorage(reviewStorage()));
+              }}
+            >
+              <span className="m-row__label m-row__label--danger">Delete saved reviews</span>
+            </button>
+          )}
+        </div>
+
         <h2 className="m-section">About</h2>
         <div className="m-card m-about">
           <p>
             KnightReview is free and open source. Your usernames and finished reviews stay on this phone. A game is sent to the
-            KnightReview server only to be reviewed, and the server deletes the review after a day.
+            KnightReview server to be reviewed, and the server deletes its copy after a day. To grade a move you try in an older
+            review, the app sends that review along; nothing is kept.
           </p>
           <p>Not affiliated with Chess.com or Lichess.</p>
           <a className="m-btn m-btn--quiet m-btn--icon-end" href="https://github.com/khhizr007/knightreview" target="_blank" rel="noopener noreferrer">

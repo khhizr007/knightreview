@@ -2049,6 +2049,231 @@ button.m-tally__count:active {
   }
 }
 
+/* ------------------------------------------------------------------- launch (Launch.tsx) */
+
+/* The same tile as the system launch screen (drawable/kr_splash_icon.xml): 120 px, centred. */
+.m-launch {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  pointer-events: none;
+}
+
+.m-launch__tile {
+  position: relative;
+  border-radius: 22%;
+  background: linear-gradient(160deg, #9ccf63 0%, var(--green-300) 45%, var(--green-400) 100%);
+  box-shadow: inset 0 -4px 0 rgba(0, 0, 0, 0.18);
+  transform-origin: center;
+  will-change: transform;
+}
+
+.m-launch__knight {
+  position: absolute;
+  left: 8px;
+  top: 7px;
+  width: 104px;
+  height: 104px;
+  transform-origin: 50% 90%;
+}
+
+.m-launch__knight svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.m-launch__ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 3px var(--green-300);
+  opacity: 0;
+}
+
+.m-launch__word {
+  position: absolute;
+  top: calc(50% + 60px + 22px);
+  left: 0;
+  right: 0;
+  color: var(--text);
+  font-size: 1.7rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  text-align: center;
+  opacity: 0;
+}
+
+.m-launch__word span {
+  color: var(--green-200);
+}
+
+/* ------------------------------------------------------------------- motion
+ *
+ * Entrances that say what just arrived: the game list's rows one after another (after the launch
+ * on a cold start), the report's sections and counts, the move's badge popping onto its square,
+ * and buttons that give under the finger.
+ */
+
+@keyframes m-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+@keyframes m-pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes m-wipe {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+.m-game {
+  animation: m-rise 0.42s var(--m-ease) both;
+  animation-delay: calc(var(--i, 0) * 35ms);
+}
+
+.m-app--launch .m-game {
+  animation-delay: calc(1.05s + var(--i, 0) * 40ms);
+}
+
+.m-app--launch .m-home__intro,
+.m-app--launch .m-chips,
+.m-app--launch .m-day__label {
+  animation: m-rise 0.42s var(--m-ease) 0.95s both;
+}
+
+/* The report, the first time it opens: sections rise in turn, the graph draws from the left, the
+ * counts come in row by row and the accuracies count up (MobileReport's CountUp). */
+.m-report--intro .m-report__scroll > * {
+  animation: m-rise 0.45s var(--m-ease) both;
+}
+
+.m-report--intro .m-report__scroll > :nth-child(2) {
+  animation-delay: 0.06s;
+}
+
+.m-report--intro .m-report__scroll > :nth-child(3) {
+  animation-delay: 0.12s;
+}
+
+.m-report--intro .m-report__scroll > :nth-child(4) {
+  animation-delay: 0.18s;
+}
+
+.m-report--intro .m-report__scroll > :nth-child(n + 5) {
+  animation-delay: 0.24s;
+}
+
+.m-report--intro .m-report__graph svg {
+  animation: m-wipe 1s cubic-bezier(0.4, 0, 0.2, 1) 0.3s both;
+}
+
+.m-report--intro .m-tally__row {
+  animation: m-rise 0.36s var(--m-ease) both;
+  animation-delay: calc(0.3s + var(--i, 0) * 30ms);
+}
+
+.m-report--intro .m-tally__n {
+  display: inline-block;
+  animation: m-pop-in 0.34s cubic-bezier(0.3, 1.5, 0.5, 1) both;
+  animation-delay: calc(0.4s + var(--i, 0) * 30ms);
+}
+
+.m-report--intro .m-player__acc {
+  animation: m-pop-in 0.4s cubic-bezier(0.3, 1.5, 0.5, 1) 0.15s both;
+}
+
+.m-report--intro .m-report__dock .m-btn {
+  animation: m-rise 0.45s var(--m-ease) 0.35s both;
+}
+
+/* The move's class badge pops onto its square once the piece lands (the lit-square entrances of
+ * Brilliant, Great and Tricky keep their own). */
+.m-app .board-badge:not(.board-badge--after-effect) {
+  animation: m-pop-in 0.34s cubic-bezier(0.3, 1.6, 0.5, 1) var(--land) both;
+}
+
+/* The coach's note slides in from the side the move came from. */
+.m-review__coach--back .coach__bubble {
+  animation-name: m-bubble-back;
+}
+
+@keyframes m-bubble-back {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+
+/* Buttons give a little under the finger. */
+.m-btn,
+.m-tool,
+.m-dock__prev,
+.m-chip,
+.m-iconbtn {
+  transition:
+    background-color 0.12s,
+    transform 0.12s var(--m-ease);
+}
+
+.m-btn:active,
+.m-chip:active {
+  transform: scale(0.97);
+}
+
+.m-tool:active,
+.m-iconbtn:active,
+.m-dock__prev:active {
+  transform: scale(0.92);
+}
+
+.m-dock__primary:active {
+  transform: scale(0.97);
+}
+
+/* The current move in the ribbon. */
+.m-move {
+  transition:
+    background-color 0.2s,
+    color 0.2s;
+}
+
+/* The retry's hints, compact enough that three fit under the board. */
+.m-app .retry-hints {
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.m-app .retry-hints .retry-hint {
+  padding: 6px 9px;
+  font-size: 0.93rem;
+  line-height: 1.32;
+}
+
+.m-tool__label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .m-app *,
   .m-app *::before,
@@ -2057,4 +2282,8 @@ button.m-tally__count:active {
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
   }
+}
+
+.m-row__label--danger {
+  color: var(--c-blunder, #fa412d);
 }

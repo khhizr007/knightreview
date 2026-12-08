@@ -320,8 +320,37 @@ async fn judging_a_sideline_move() {
     assert_eq!(err["error"]["code"], "illegal_move");
 
     let unknown = format!("/api/reviews/{}/judge", uuid::Uuid::new_v4());
-    let (status, _) = call(&app, "POST", &unknown, Some(body)).await;
+    let (status, _) = call(&app, "POST", &unknown, Some(body.clone())).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The phone app sends the review along instead, its plies cut at the branch and their lines
+    // and notes emptied, and gets the same judgement.
+    let mut sent = result.clone();
+    let cut: Vec<Value> = plies[..5]
+        .iter()
+        .map(|p| {
+            let mut p = p.clone();
+            p["lines"] = json!([]);
+            p["explanation"] = json!([]);
+            p["coach"] = json!({ "sentences": [], "show_lines": [], "events": [] });
+            p
+        })
+        .collect();
+    sent["plies"] = json!(cut);
+    let mut with_review = body.clone();
+    with_review["review"] = sent.clone();
+    let (status, again) = call(&app, "POST", "/api/judge", Some(with_review)).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["classification"], judged["classification"]);
+    assert_eq!(again["ep_lost"], judged["ep_lost"]);
+
+    // A review that does not replay is the client's error.
+    let mut broken = body;
+    sent["game"]["start_fen"] = json!("not a fen");
+    broken["review"] = sent;
+    let (status, err) = call(&app, "POST", "/api/judge", Some(broken)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["error"]["code"], "invalid_review");
 }
 
 #[tokio::test]

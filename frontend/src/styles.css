@@ -2736,6 +2736,74 @@ select option {
   color: #d9a400;
 }
 
+/* The retry's hints, one per row, the newest sliding in. */
+.retry-hints {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.retry-hints .retry-hint {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #fbf5e3;
+}
+
+.retry-hints .retry-hint--piece {
+  background: #fbf5e3;
+  box-shadow: inset 0 0 0 2px #e9d9a6;
+}
+
+.retry-hints .retry-hint--piece svg {
+  color: #d9a400;
+}
+
+.retry-hints .retry-hint.is-new {
+  animation: retry-hint-in 0.32s cubic-bezier(0.2, 1, 0.3, 1);
+}
+
+.retry-hint__n {
+  display: block;
+  margin-bottom: 1px;
+  color: #8a7a4a;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.retry-hint--piece .retry-hint__n {
+  color: #8a7a4a;
+}
+
+@keyframes retry-hint-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+
+.retry-wrong {
+  animation: retry-wrong-in 0.36s ease-out;
+}
+
+@keyframes retry-wrong-in {
+  0% {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  40% {
+    opacity: 1;
+    transform: translateX(4px);
+  }
+  70% {
+    transform: translateX(-2px);
+  }
+}
+
 .coach__comment {
   margin: 10px 0 0;
   padding: 6px 10px;

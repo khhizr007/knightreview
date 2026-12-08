@@ -13,7 +13,7 @@ import { useReviewJob } from "../hooks/useReviewJob";
 import { materialFromFen } from "../lib/material";
 import type { OnlineGame } from "../lib/onlineGames";
 import { haptic } from "../platform/haptics";
-import { SERVER_KEEPS_MS, gameKey, loadReview, reviewIndex, saveReview } from "../platform/storage";
+import { gameKey, loadReview, reviewIndex, saveReview } from "../platform/storage";
 import { MobileReport } from "./MobileReport";
 import { MobileReview } from "./MobileReview";
 import { useBackHandler, useNav } from "./nav";
@@ -23,12 +23,12 @@ import { TopBar } from "./ui";
 type Phase =
   | { kind: "opening" }
   | { kind: "running" }
-  | { kind: "ready"; result: ReviewResult; id: string; savedAt: number }
+  | { kind: "ready"; result: ReviewResult; id: string }
   | { kind: "error"; message: string };
 
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
-export function GameFlow({ game, fresh = false }: { game: OnlineGame; fresh?: boolean }) {
+export function GameFlow({ game }: { game: OnlineGame }) {
   const nav = useNav();
   const key = gameKey(game);
   const [phase, setPhase] = useState<Phase>({ kind: "opening" });
@@ -51,10 +51,10 @@ export function GameFlow({ game, fresh = false }: { game: OnlineGame; fresh?: bo
   useEffect(() => {
     if (opened.current) return;
     opened.current = true;
-    const saved = fresh ? undefined : reviewIndex()[key];
+    const saved = reviewIndex()[key];
     if (!saved) return run();
-    void loadReview(key).then((result) => (result ? setPhase({ kind: "ready", result, id: saved.id, savedAt: saved.savedAt }) : run()));
-  }, [fresh, key, run]);
+    void loadReview(key).then((result) => (result ? setPhase({ kind: "ready", result, id: saved.id }) : run()));
+  }, [key, run]);
 
   // The run's outcome.
   const view = job.view;
@@ -62,7 +62,7 @@ export function GameFlow({ game, fresh = false }: { game: OnlineGame; fresh?: bo
     if (phase.kind !== "running") return;
     if (view.kind === "done") {
       void saveReview(key, view.id, game.userSide, view.result);
-      setPhase({ kind: "ready", result: view.result, id: view.id, savedAt: Date.now() });
+      setPhase({ kind: "ready", result: view.result, id: view.id });
       haptic("results");
     } else if (view.kind === "error") {
       setPhase({ kind: "error", message: view.message });
@@ -78,7 +78,7 @@ export function GameFlow({ game, fresh = false }: { game: OnlineGame; fresh?: bo
   }, running);
 
   if (phase.kind === "ready") {
-    return <ReviewRoot key={phase.id} result={phase.result} id={phase.id} stale={Date.now() - phase.savedAt > SERVER_KEEPS_MS} onRerun={run} />;
+    return <ReviewRoot key={phase.id} result={phase.result} id={phase.id} />;
   }
 
   const progress = view.kind === "running" && view.status.state !== "queued" ? view.status.progress : null;
@@ -97,7 +97,7 @@ export function GameFlow({ game, fresh = false }: { game: OnlineGame; fresh?: bo
 }
 
 /** The report and the review share one controller, so going back to the report keeps the move. */
-function ReviewRoot({ result, id, stale, onRerun }: { result: ReviewResult; id: string; stale: boolean; onRerun: () => void }) {
+function ReviewRoot({ result, id }: { result: ReviewResult; id: string }) {
   const nav = useNav();
   const c = useReviewController({ review: result, reviewId: id, initialPly: null, syncUrl: false });
   const { mode, setMode, ply, total, go } = c;
@@ -122,7 +122,7 @@ function ReviewRoot({ result, id, stale, onRerun }: { result: ReviewResult; id: 
       />
     );
   }
-  return <MobileReview c={c} onBack={() => setMode("report")} stale={stale} onRerun={onRerun} />;
+  return <MobileReview c={c} onBack={() => setMode("report")} />;
 }
 
 /**
