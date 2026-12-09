@@ -10,7 +10,9 @@ use common::FakeEngine;
 use review_core::{Classification, Eval, ReviewConfig, Side};
 use review_server::analysis::model::ReviewResult;
 use review_server::analysis::{ReviewError, ReviewRequest, run_review};
-use review_server::engine::{Evaluator, SearchLimit};
+use review_server::engine::{
+    AnalysisRequest, EngineError, Evaluator, PositionAnalysis, SearchLimit,
+};
 use review_server::pgn::parse_pgn;
 use tokio_util::sync::CancellationToken;
 
@@ -245,4 +247,117 @@ async fn progress_is_reported_and_cancellation_stops_the_review() {
     assert_eq!(result.unwrap_err(), ReviewError::Cancelled);
     let done = last_done.load(Ordering::SeqCst);
     assert!(done > 0 && done < 34, "partial progress, got {done}");
+}
+
+/// [`FakeEngine`] that records each search's limit. Searches at `cheap` come back with their
+/// lines reversed and 150 cp lower, as a cheaper search may see a position differently, so
+/// anything that reads them shows it.
+struct BudgetSpy {
+    inner: FakeEngine,
+    cheap: SearchLimit,
+    limits: std::sync::Mutex<Vec<SearchLimit>>,
+}
+
+#[async_trait::async_trait]
+impl Evaluator for BudgetSpy {
+    async fn analyze(
+        &self,
+        request: &AnalysisRequest,
+        cancel: &CancellationToken,
+    ) -> Result<PositionAnalysis, EngineError> {
+        self.limits.lock().unwrap().push(request.limit);
+        let mut analysis = self.inner.analyze(request, cancel).await?;
+        if request.limit == self.cheap {
+            analysis.lines.reverse();
+            for (k, line) in analysis.lines.iter_mut().enumerate() {
+                line.rank = k as u8 + 1;
+                if let Eval::Cp { cp } = line.eval {
+                    line.eval = Eval::Cp { cp: cp - 150 };
+                }
+            }
+        }
+        Ok(analysis)
+    }
+
+    fn name(&self) -> String {
+        "BudgetSpy".to_owned()
+    }
+
+    fn parallelism(&self) -> usize {
+        2
+    }
+}
+
+#[tokio::test]
+async fn positions_only_book_moves_read_get_the_book_budget_and_change_nothing_else() {
+    let cheap = SearchLimit::Nodes { nodes: 50_000 };
+    let full = SearchLimit::Nodes { nodes: 300_000 };
+    // Positions 0..=14 are in the key book: 1.e4 to 7...Qe7 are Book, 8.Nc3 is not.
+    let positions = request("opera_game.pgn").game.positions;
+    let openings = common::openings_with_keys(&positions, 14, &[]);
+    let run = |limit: SearchLimit, book_position_nodes: u32| {
+        let openings = openings.clone();
+        async move {
+            let engine = Arc::new(BudgetSpy {
+                inner: FakeEngine::default(),
+                cheap,
+                limits: Default::default(),
+            });
+            let mut req = request("opera_game.pgn");
+            req.limit = limit;
+            req.config.book_position_nodes = book_position_nodes;
+            let evaluator: Arc<dyn Evaluator> = engine.clone();
+            let review = run_review(
+                req,
+                evaluator,
+                openings,
+                CancellationToken::new(),
+                Arc::new(|_, _| {}),
+            )
+            .await
+            .unwrap();
+            let limits = engine.limits.lock().unwrap().clone();
+            (review, limits)
+        }
+    };
+    let (on, on_limits) = run(full, 50_000).await;
+    let (off, off_limits) = run(full, 0).await;
+
+    assert_eq!(on.plies.iter().filter(|p| p.is_book).count(), 14);
+    // 8.Nc3 and the moves after it read positions 12 and later; no earlier Book move carries a
+    // fact they read (no capture chain, no piece left threatened, no material lead).
+    assert_eq!(on_limits.iter().filter(|l| **l == cheap).count(), 12);
+    assert!(off_limits.iter().all(|l| *l != cheap));
+    assert_eq!(
+        on_limits.len(),
+        off_limits.len(),
+        "the same searches, some cheaper"
+    );
+
+    // Every non-Book ply, both sides' summaries and the move lists are unchanged.
+    for (a, b) in on.plies.iter().zip(&off.plies).filter(|(a, _)| !a.is_book) {
+        assert_eq!(json(a), json(b), "ply {} {}", a.ply, a.san);
+    }
+    assert_eq!(json(&on.white), json(&off.white));
+    assert_eq!(json(&on.black), json(&off.black));
+    assert_eq!(on.key_moments, off.key_moments);
+    assert_eq!(on.critical_moments, off.critical_moments);
+    // The Book plies do come from the cheaper searches, and the review says so.
+    assert_ne!(json(&on.plies[0].lines), json(&off.plies[0].lines));
+    assert!(
+        on.notes.iter().any(|n| n
+            .starts_with("The 12 positions only Book moves read were searched with 50000 nodes")),
+        "{:?}",
+        on.notes
+    );
+    assert!(!off.notes.iter().any(|n| n.contains("only Book moves read")));
+
+    // A depth limit has no node budget to undercut: every position is searched alike.
+    let (_, depth_limits) = run(SearchLimit::Depth { depth: 1 }, 50_000).await;
+    assert!(depth_limits.iter().all(|l| *l != cheap));
+}
+
+/// A review part as JSON, for whole-value comparisons.
+fn json<T: serde::Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).unwrap()
 }

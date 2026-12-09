@@ -13,9 +13,10 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     environment:
-      # Each Stockfish process holds about 370 MB and Maia about 400 MB; size the pool to the host.
-      # Override in .env on small hosts, e.g. ENGINE_POOL_SIZE=1 on a 2 GB Raspberry Pi.
-      ENGINE_POOL_SIZE: ${ENGINE_POOL_SIZE:-2}
+      # Each Stockfish process holds about 370 MB and Maia about 400 MB. Unset, the server runs one
+      # engine per physical core (up to 8), fewer when the machine's or container's memory is short.
+      # Set it on a shared or small host, e.g. ENGINE_POOL_SIZE=1 on a 2 GB Raspberry Pi.
+      ENGINE_POOL_SIZE: ${ENGINE_POOL_SIZE:-}
       MAX_CONCURRENT_REVIEWS: ${MAX_CONCURRENT_REVIEWS:-2}
     volumes:
       # Finished reviews, kept for a day across restarts and rebuilds.

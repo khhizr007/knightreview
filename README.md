@@ -138,7 +138,7 @@ With Docker Compose, add `MAIA_COMMAND: ""` under `environment:` in `compose.yam
 
 - If Stockfish crashes on start, your CPU may not support AVX2. Rebuild with  
   `docker build --build-arg STOCKFISH_ARCH=x86-64 -t knightreview .`
-- Each engine process uses about 370 MB of RAM. `ENGINE_POOL_SIZE` (2 in `compose.yaml`) sets how many run at once. Lower it on a small machine, raise it on a big one for faster reviews.
+- Each engine process uses about 370 MB of RAM. By default the server runs one engine per physical core (half the logical CPUs, up to 8), fewer when memory is short. Set `ENGINE_POOL_SIZE` (in `.env` next to `compose.yaml`, or with `-e`) to choose: lower on a small or shared machine.
 
 </details>
 
