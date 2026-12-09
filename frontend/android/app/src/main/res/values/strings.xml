@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">KnightReview</string>
+    <string name="title_activity_main">KnightReview</string>
+    <string name="package_name">online.knightreview.app</string>
+    <string name="custom_url_scheme">online.knightreview.app</string>
+</resources>

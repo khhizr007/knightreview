@@ -5,6 +5,7 @@ import type { CreateReviewRequest } from "./generated/CreateReviewRequest";
 import type { Defaults } from "./generated/Defaults";
 import type { Health } from "./generated/Health";
 import type { JudgeMoveRequest } from "./generated/JudgeMoveRequest";
+import type { JudgeWithReviewRequest } from "./generated/JudgeWithReviewRequest";
 import type { ParseResponse } from "./generated/ParseResponse";
 import type { PositionAnalysisResponse } from "./generated/PositionAnalysisResponse";
 import type { ReviewResult } from "./generated/ReviewResult";
@@ -25,10 +26,16 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Where the API lives. Empty on the website, where it is served from the same origin; the Android
+ * app (an app build, `--mode app`) calls the public server by its full address.
+ */
+const API_BASE = (import.meta.env.VITE_API_BASE ?? "").replace(/\/$/, "");
+
 async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(API_BASE + path, {
       method,
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -76,4 +83,6 @@ export const api = {
   /** Classifies a sideline move with the review's rules, from the browser engine's lines. */
   judgeMove: (id: string, req: JudgeMoveRequest, signal?: AbortSignal) =>
     request<SidelineJudgement>("POST", `/api/reviews/${encodeURIComponent(id)}/judge`, req, signal),
+  /** As `judgeMove`, sending the review along: for a review the server no longer keeps. */
+  judgeWithReview: (req: JudgeWithReviewRequest, signal?: AbortSignal) => request<SidelineJudgement>("POST", "/api/judge", req, signal),
 };

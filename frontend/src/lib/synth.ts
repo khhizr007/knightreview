@@ -1,7 +1,6 @@
 // Board and review sounds, synthesised with Web Audio. Nothing is sampled: every sound is built here
-// from noise bursts and tones, so the project ships no audio files (see THIRD_PARTY.md). The set and
-// the rough shape of each sound follow the reference client's (docs/sound.md). A recorded sound pack
-// in `public/sounds/` replaces these where it is present (samples.ts).
+// from noise bursts and tones. The set and the rough shape of each sound follow the reference client's.
+// A recorded sound pack replaces these for every sound it has a file for (samples.ts).
 
 export type SoundName =
   | "move"
