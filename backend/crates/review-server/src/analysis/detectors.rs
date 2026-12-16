@@ -8,7 +8,9 @@
 use review_core::config::BrilliantConfig;
 use shakmaty::{Chess, Color, Move, Position, Role, Square};
 
-use super::see;
+// Every exchange in these tests follows the reference's rules (`see::reference`): pins and checks
+// that the exchange itself opens or closes count, a promotion on the square counts.
+use super::see::reference as see;
 use crate::board;
 
 /// Material profile of a line from the mover's point of view (cp).
@@ -164,9 +166,11 @@ pub struct Sacrifice {
 ///
 /// A piece is given up when the opponent wins at least `min_threat_cp` by capturing it (static
 /// exchange). Pawns count only with `pawns` (moved pawns; a pawn left standing never does).
-/// - **Moved piece:** it had a safe square it could have gone to. If it was already threatened,
-///   no other piece of at least its value (the mover's or the opponent's) was threatened, and
-///   the move does not save more than one other piece worth as much.
+/// - **Moved piece:** it was not doomed: it was safe where it stood or had a safe square to go to
+///   (`ref_safe_square_own`; without it only the squares it could go to count). If it was already
+///   threatened, no other piece of at least its value (the mover's, its king in check included
+///   with `ref_threatened_king`, or the opponent's) was threatened, and the move does not save more
+///   than one other piece worth as much.
 /// - **Ignored threat** (`ignored_threats`): a piece threatened before the move, which had a safe
 ///   square to go to, is still threatened after it, and the mover's previous move did not already
 ///   ignore it (`ignored_before`).
@@ -225,7 +229,11 @@ pub fn sacrifice(
                 // `is_safe(n)`: the move's own exchange must lose material, so a trade is none.
                 (!cfg.moved_net_loss || s.see_gain > captured)
                     && if cfg.reference_safe_squares {
-                        has_reference_safe_square(before, from)
+                        if cfg.ref_safe_square_own {
+                            !reference_safe_squares(before, from).is_empty()
+                        } else {
+                            has_reference_safe_square(before, from)
+                        }
                     } else {
                         !safe_squares(before, from).is_empty()
                     }
@@ -239,6 +247,7 @@ pub fn sacrifice(
                             } else {
                                 1
                             },
+                            cfg.ref_threatened_king,
                         ))
                     && if cfg.reference_moved {
                         reference_saved_pieces(before, &after, from, s.see_gain) <= 1
@@ -322,17 +331,24 @@ pub fn sacrifice(
 }
 
 /// For a moved piece that was already threatened: another piece of at least its value (the
-/// mover's or the opponent's) was threatened too, so moving it is no sacrifice.
-fn mutual_or_bigger_threat(before: &Chess, from: Square, role: Role, min_threat: i32) -> bool {
+/// mover's or the opponent's) was threatened too, so moving it is no sacrifice. With `king`, the
+/// mover's king counts when it is in check (the reference's strongly-threatened set holds it, at
+/// the king's value), so a threatened piece moved to answer a check is no sacrifice.
+fn mutual_or_bigger_threat(
+    before: &Chess,
+    from: Square,
+    role: Role,
+    min_threat: i32,
+    king: bool,
+) -> bool {
     let mover = before.turn();
     let opponent = mover.other();
     let board = before.board();
     let value = see::value(role);
     let threatened = |sq: Square, by: Color| {
-        board
-            .role_at(sq)
-            .is_some_and(|r| r != Role::King && see::value(r) >= value)
-            && see::see(board, sq, by) >= min_threat
+        board.role_at(sq).is_some_and(|r| {
+            (r != Role::King || (king && by == opponent)) && see::value(r) >= value
+        }) && see::see(board, sq, by) >= min_threat
     };
     board
         .by_color(mover)
@@ -437,9 +453,66 @@ fn has_reference_safe_square(before: &Chess, from: Square) -> bool {
         b.discard_piece_at(from);
         b.set_piece_at(to, piece);
         // What the opponent then wins by capturing on `to` (never negative: it need not capture).
-        let lost = see::see(&b, to, opponent).max(0);
+        let lost = see::see_after(&b, to, opponent, Some(from)).max(0);
         captured - lost >= 0
     })
+}
+
+/// The reference's safe squares of the piece on `from` (`Piece::safe_squares`, the table
+/// `collect_eval_terms` fills). A destination is safe when the move's own exchange does not lose
+/// (SEE ≥ 0, so an even trade is safe). The destinations are the squares the piece attacks that
+/// its side does not hold, only along the pin line when it is pinned to its king; a pawn has its
+/// captures (en passant included) and its single push instead, and a king the squares the other
+/// side does not attack. Check is ignored. The square the piece stands on is safe when no capture
+/// there wins material (it is not SEE-threatened), so a piece that is safe where it stands always
+/// has a safe square. The reference's `is_safe` (the move lands safely) is membership in this set.
+pub(crate) fn reference_safe_squares(pos: &Chess, from: Square) -> shakmaty::Bitboard {
+    let board = pos.board();
+    let Some(piece) = board.piece_at(from) else {
+        return shakmaty::Bitboard::EMPTY;
+    };
+    let opponent = piece.color.other();
+    let pinned = crate::coach::facts::is_absolutely_pinned(board, from);
+    let king = board.king_of(piece.color);
+    let ep = pos.ep_square(shakmaty::EnPassantMode::Always).filter(|ep| {
+        piece.role == Role::Pawn
+            && pos.turn() == piece.color
+            && shakmaty::attacks::pawn_attacks(piece.color, from).contains(*ep)
+    });
+    let mut safe = shakmaty::Bitboard::EMPTY;
+    let destinations = pseudo_destinations(board, from)
+        | ep.map_or(shakmaty::Bitboard::EMPTY, shakmaty::Bitboard::from_square);
+    for to in destinations {
+        if pinned && !king.is_some_and(|k| shakmaty::attacks::aligned(from, to, k)) {
+            continue;
+        }
+        let mut b = board.clone();
+        b.discard_piece_at(from);
+        let captured = if Some(to) == ep {
+            // The pawn taken en passant stands beside `to`, on the rank the capturer left.
+            let taken = Square::from_coords(to.file(), from.rank());
+            b.discard_piece_at(taken);
+            see::value(Role::Pawn)
+        } else {
+            board.role_at(to).map_or(0, see::value)
+        };
+        if piece.role == Role::King {
+            // A king may not go where the other side attacks (its king included).
+            b.set_piece_at(to, piece);
+            if (b.attacks_to(to, opponent, b.occupied()) & b.by_color(opponent)).is_empty() {
+                safe.add(to);
+            }
+            continue;
+        }
+        b.set_piece_at(to, piece);
+        if captured - see::see_after(&b, to, opponent, Some(from)).max(0) >= 0 {
+            safe.add(to);
+        }
+    }
+    if see_threateners(board, from).is_empty() {
+        safe.add(from);
+    }
+    safe
 }
 
 /// A move the same side played earlier, nearest first (for the ignored-threat walk-back): the board
@@ -724,7 +797,7 @@ fn move_see(board: &shakmaty::Board, from: Square, to: Square) -> i32 {
     let mut b = board.clone();
     b.discard_piece_at(from);
     b.set_piece_at(to, mover);
-    captured - see::see(&b, to, mover.color.other()).max(0)
+    captured - see::see_after(&b, to, mover.color.other(), Some(from)).max(0)
 }
 
 /// The slider on `p` and the piece on `a` stand on one of the slider's lines with nothing between.
@@ -874,7 +947,7 @@ fn capture_see(board: &shakmaty::Board, from: Square, sq: Square) -> i32 {
     let mut b = board.clone();
     b.discard_piece_at(from);
     b.set_piece_at(sq, mover);
-    see::value(target.role) - see::see(&b, sq, mover.color.other()).max(0)
+    see::value(target.role) - see::see_after(&b, sq, mover.color.other(), Some(from)).max(0)
 }
 
 /// SEE-threateners of `sq`: pieces of the other side whose own capture on `sq` wins at least
@@ -1056,7 +1129,7 @@ fn safe_promotion_squares(board: &shakmaty::Board, c: Color) -> shakmaty::Bitboa
                     role: Role::Queen,
                 },
             );
-            if see::see(&b, t, c.other()) <= 0 {
+            if see::see_after(&b, t, c.other(), Some(p)) <= 0 {
                 out.add(t);
             }
         }
@@ -1073,6 +1146,19 @@ pub fn is_only_safe_square(before: &Chess, m: Move) -> bool {
         Some(from) if !m.is_castle() && m.role() != Role::Pawn => {
             see::see(before.board(), from, before.turn().other()) > 0
                 && safe_squares(before, from) == [m.to()]
+        }
+        _ => false,
+    }
+}
+
+/// Great exclusion (`is_easy_to_find`), the reference's own test: the move lands safely (`is_safe`,
+/// its destination is among the moved piece's safe squares) and the piece has no other safe square
+/// ([`reference_safe_squares`]). A piece that is not SEE-threatened counts its own square, so only a
+/// threatened piece that goes to its only safe square qualifies. Castling never does.
+pub fn reference_only_safe_square(before: &Chess, m: Move) -> bool {
+    match m.from() {
+        Some(from) if !m.is_castle() => {
+            reference_safe_squares(before, from) == shakmaty::Bitboard::from_square(m.to())
         }
         _ => false,
     }
@@ -1531,6 +1617,132 @@ mod tests {
                 color: Color::White,
                 role: Role::Pawn
             })
+        );
+    }
+
+    fn squares(list: &[Square]) -> shakmaty::Bitboard {
+        list.iter().copied().collect()
+    }
+
+    /// 18...Re8 left the queen on b4 behind the bishop on b3: 19.Bxf7+ uncovers Rb1's attack on it.
+    const DISCOVERED_BXF7: &str = "r1b1r1k1/1p3ppp/1p3n2/5P2/1q2pQ2/1B2B3/P1P3PP/1R3RK1 w - - 2 19";
+
+    #[test]
+    fn a_piece_safe_where_it_stands_is_not_doomed() {
+        // Every square the bishop can go to loses it (a4/c4 to the queen, d5 to the knight, e6 to
+        // the f7 pawn, f7 to the king), but it is safe on b3: the reference's safe squares hold b3.
+        let p = pos(DISCOVERED_BXF7);
+        assert_eq!(
+            reference_safe_squares(&p, Square::B3),
+            squares(&[Square::B3])
+        );
+        assert!(!has_reference_safe_square(&p, Square::B3));
+        let (p, m) = mv(DISCOVERED_BXF7, "b3f7");
+        let moved_only = |own: bool| BrilliantConfig {
+            ignored_threats: false,
+            left_en_prise: false,
+            ref_safe_square_own: own,
+            ..Default::default()
+        };
+        let bishop = Some(Sacrifice {
+            square: Square::F7,
+            role: Role::Bishop,
+            see_gain: 300,
+            kind: SacrificeKind::Moved,
+        });
+        assert_eq!(
+            sacrifice(&p, m, &moved_only(true), false, None, &[], false),
+            bishop
+        );
+        // Counting only the squares it could go to, the bishop looked doomed: no sacrifice.
+        assert_eq!(
+            sacrifice(&p, m, &moved_only(false), false, None, &[], false),
+            None
+        );
+        // In a high-rated game the discovered attack on the queen makes it a disguised trade.
+        assert_eq!(
+            sacrifice(&p, m, &moved_only(true), true, None, &[], false),
+            None
+        );
+    }
+
+    #[test]
+    fn reference_safe_squares_match_the_reference_table() {
+        // Values read from the reference's own table for these positions.
+        let p = pos(DISCOVERED_BXF7);
+        use Square::*;
+        assert_eq!(
+            reference_safe_squares(&p, B1),
+            squares(&[A1, B1, C1, D1, E1, B2])
+        );
+        assert_eq!(reference_safe_squares(&p, E3), squares(&[C1, D2, F2, E3]));
+        assert_eq!(
+            reference_safe_squares(&p, F4),
+            squares(&[F2, G3, F4, H4, G5, C7])
+        );
+        // A pawn has its single push, not its double one.
+        assert_eq!(reference_safe_squares(&p, G2), squares(&[G2, G3]));
+        let after = pos("r1b1r1k1/1p3Bpp/1p3n2/5P2/1q2pQ2/4B3/P1P3PP/1R3RK1 b - - 0 19");
+        // The queen is attacked by the rook: its own square is not safe.
+        assert_eq!(
+            reference_safe_squares(&after, B4),
+            squares(&[A3, C3, A4, A5, E7, F8])
+        );
+        assert_eq!(reference_safe_squares(&after, E8), squares(&[E7, D8, F8]));
+        // A king in check: only the squares the other side does not attack.
+        assert_eq!(reference_safe_squares(&after, G8), squares(&[F7, F8, H8]));
+        // En passant counts for the side to move.
+        let ep = pos("r1b1kb1r/4qp2/p2p3p/BppP2p1/3Np1P1/1BP4P/P1P1QP2/RN3RK1 w kq c6 0 15");
+        assert_eq!(reference_safe_squares(&ep, D5), squares(&[D5, C6]));
+        // A king may not step next to the other king.
+        let kings = pos("8/p4ppk/7p/5K2/1p6/8/8/3q4 b - - 1 44");
+        assert_eq!(reference_safe_squares(&kings, H7), squares(&[H7, G8, H8]));
+    }
+
+    #[test]
+    fn only_safe_square_follows_the_reference_table() {
+        // The e5 pawn is attacked; e4 is its only safe square (pawns count).
+        let (p, m) = mv(
+            "r1bq1rk1/1ppp1pb1/p1n2np1/4p3/2P5/1P2PN2/PB1PBPP1/RN1QK2R b KQ - 1 9",
+            "e5e4",
+        );
+        assert!(reference_only_safe_square(&p, m));
+        assert!(!is_only_safe_square(&p, m), "the legacy rule skips pawns");
+        // The h8 bishop is attacked by the queen; taking it on e5 is its only safe square, an even
+        // trade at worst (dxe5 wins the bishop back for the queen).
+        let (p, m) = mv(
+            "r4k1B/ppp5/3p2p1/2bPqb2/2P5/5R2/P5PP/R6K w - - 1 23",
+            "h8e5",
+        );
+        assert!(reference_only_safe_square(&p, m));
+        assert!(
+            !is_only_safe_square(&p, m),
+            "the legacy rule calls a trade unsafe"
+        );
+        // A piece that is safe where it stands has a second safe square: its own.
+        let (p, m) = mv("1r2k3/8/8/8/8/8/B7/4K3 w - - 0 1", "a2b1");
+        assert!(!reference_only_safe_square(&p, m));
+        // Still the only safe square once it is attacked.
+        let (p, m) = mv("1r2k3/8/8/8/8/1p6/B7/4K3 w - - 0 1", "a2b1");
+        assert!(reference_only_safe_square(&p, m));
+    }
+
+    #[test]
+    fn a_threatened_piece_moved_out_of_check_is_no_sacrifice() {
+        // White is in check from the g4 bishop and takes it with the queen the bishop attacked; the
+        // queen then stands en prise on g4. The king in check counts among the threatened pieces.
+        let fen = "r4rk1/ppp2pp1/7p/2N1p2Q/4N1bP/8/PP2KPq1/n7 w - - 2 19";
+        let (p, m) = mv(fen, "h5g4");
+        let cfg = |king: bool| BrilliantConfig {
+            ignored_threats: false,
+            left_en_prise: false,
+            ref_threatened_king: king,
+            ..Default::default()
+        };
+        assert_eq!(sacrifice(&p, m, &cfg(true), false, None, &[], false), None);
+        assert_eq!(
+            sacrifice(&p, m, &cfg(false), false, None, &[], false).map(|s| s.role),
+            Some(Role::Queen)
         );
     }
 }

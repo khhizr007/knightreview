@@ -13,8 +13,8 @@ use super::detectors::{
     EarlierOwnMove, LineMaterial, Sacrifice, SacrificeKind, captures_free_piece,
     captures_promotion_threat, is_only_safe_square, is_passed_pawn_push, is_recapture,
     is_safe_promotion, lands_safely, line_end, material_gate, pawn_tension_adjusted,
-    reference_ignored_threat, removes_attacker, sacrifice, takes_free_piece, threatens_promotion,
-    walk_line,
+    reference_ignored_threat, reference_only_safe_square, removes_attacker, sacrifice,
+    takes_free_piece, threatens_promotion, walk_line,
 };
 use super::see;
 use super::{eval_after_first_move, line_input};
@@ -352,9 +352,14 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
     // whether our test called the square safe or not.
     let obvious_recapture = is_best && recapture;
     let free_piece = !recapture && captures_free_piece(before, m, 100);
+    let only_safe_square = if gf.ref_only_safe_square {
+        reference_only_safe_square(before, m)
+    } else {
+        is_only_safe_square(before, m)
+    };
     let easy_to_find = !m.is_castle()
         && (is_safe_promotion(before, m)
-            || is_only_safe_square(before, m)
+            || only_safe_square
             || (high_rated && (obvious_recapture || free_piece))
             || input.shallow_best == Some(uci));
     // Exclusions for high-rated games only: taking back after an even trade, mating, and taking

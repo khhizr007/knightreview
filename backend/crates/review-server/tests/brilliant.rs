@@ -135,3 +135,59 @@ async fn quiet_best_move_is_never_brilliant() {
     let r = review("8. O-O", engine).await;
     assert_ne!(first_move(&r), Some(Classification::Brilliant));
 }
+
+/// 18...Re8 left the queen on b4 behind the b3 bishop (a reported game, both players under 1000).
+const DISCOVERED_BXF7: &str = "r1b1r1k1/1p3ppp/1p3n2/5P2/1q2pQ2/1B2B3/P1P3PP/1R3RK1 w - - 2 19";
+
+async fn review_bxf7(elo: u32, config: ReviewConfig) -> ReviewResult {
+    let pgn = format!(
+        "[White \"W\"]\n[Black \"B\"]\n[WhiteElo \"{elo}\"]\n[BlackElo \"{elo}\"]\n\
+         [SetUp \"1\"]\n[FEN \"{DISCOVERED_BXF7}\"]\n\n19. Bxf7+ Kxf7 *\n"
+    );
+    let game = parse_pgn(&pgn).unwrap().remove(0).unwrap();
+    let engine = ScriptedEngine::default().script(
+        DISCOVERED_BXF7,
+        &[
+            (850, &["b3f7", "g8f7", "b1b4"]),
+            (100, &["e3d4"]),
+            (50, &["g1h1"]),
+        ],
+    );
+    let evaluator: Arc<dyn Evaluator> = Arc::new(engine);
+    run_review(
+        ReviewRequest {
+            game,
+            limit: SearchLimit::Depth { depth: 1 },
+            multipv: 3,
+            config,
+            player_side: None,
+        },
+        evaluator,
+        common::openings(),
+        CancellationToken::new(),
+        Arc::new(|_, _| {}),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn sacrifice_of_a_piece_safe_where_it_stands_is_brilliant() {
+    // 19.Bxf7+ gives the bishop and uncovers Rb1's attack on the queen. Every square the bishop
+    // could go to loses it, but it stood safe on b3, so it is not a doomed piece.
+    let r = review_bxf7(986, ReviewConfig::default()).await;
+    assert_eq!(first_move(&r), Some(Classification::Brilliant));
+    // Counting only the squares the bishop could go to made it look doomed: no Brilliant.
+    let mut legacy = ReviewConfig::default();
+    legacy.brilliant.ref_safe_square_own = false;
+    let r = review_bxf7(986, legacy).await;
+    assert_ne!(first_move(&r), Some(Classification::Brilliant));
+}
+
+#[tokio::test]
+async fn sacrifice_that_wins_more_by_discovery_is_no_brilliant_in_high_rated_games() {
+    // From 1000 up, a bishop given for a pawn while the move uncovers an attack on the queen is a
+    // disguised trade, not a sacrifice.
+    let r = review_bxf7(1500, ReviewConfig::default()).await;
+    assert_ne!(first_move(&r), Some(Classification::Brilliant));
+}

@@ -26,7 +26,8 @@
 use shakmaty::{Chess, Move, Position, Role};
 
 use super::detectors::{STRONG_THREAT_CP, is_passed_pawn_push};
-use super::see;
+// The same exchange as the ignored-threat test this mirrors.
+use super::see::reference as see;
 use crate::board;
 
 /// The material lead (cp) the opponent needs before the "completely lost" test of a move reads
