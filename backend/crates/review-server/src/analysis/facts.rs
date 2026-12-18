@@ -7,14 +7,16 @@ use review_core::classification::{
 };
 use review_core::expected_points::{ExpectedOutcome, expected_outcome, node_expected_points};
 use review_core::{Eval, MissKind, Phase, Precision, ReviewConfig, Side, Value};
-use shakmaty::{Chess, Move, Position, Role, Square};
+use shakmaty::{Chess, Color, Move, Position, Role, Square};
 
 use super::detectors::{
-    EarlierOwnMove, LineMaterial, Sacrifice, SacrificeKind, captures_free_piece,
-    captures_promotion_threat, is_only_safe_square, is_passed_pawn_push, is_recapture,
-    is_safe_promotion, lands_safely, line_end, material_gate, pawn_tension_adjusted,
-    reference_ignored_threat, reference_only_safe_square, removes_attacker, sacrifice,
-    takes_free_piece, threatens_promotion, walk_line,
+    EarlierOwnMove, LineFacts, LineMaterial, LureFacts, Sacrifice, SacrificeKind,
+    captures_free_piece, captures_promotion_threat, is_only_safe_square, is_passed_pawn_push,
+    is_recapture, is_safe_promotion, lands_safely, line_end, material_gate, pawn_tension_adjusted,
+    reference_decoy, reference_ignored_threat, reference_only_safe_square,
+    reference_rook_for_minors, reference_static_lure, reference_wins_material, removes_attacker,
+    sacrifice, sacrifice_in_context, sequence_material_gain, takes_free_piece, threatens_promotion,
+    walk_line,
 };
 use super::see;
 use super::{eval_after_first_move, line_input};
@@ -38,9 +40,29 @@ pub(crate) struct MoveInput<'a> {
     /// Evaluation of `after`, its best line if it was searched, and whether `after` is drawn.
     pub eval_after: Eval,
     pub after_line: Option<&'a EngineLine>,
+    /// Every engine line of `after` (the opponent's replies), best first; empty if unsearched.
+    pub after_lines: &'a [EngineLine],
+    /// The reply played in the game, if known (UCI).
+    pub next_uci: Option<&'a str>,
+    /// The evaluation of the position after that reply, and its best line, if searched.
+    pub next_eval: Option<Eval>,
+    pub next_pv: &'a [String],
+    /// The null-move threat search of `before` (the opponent to move), if it was made.
+    pub threat_before: Option<&'a EngineLine>,
+    /// The game's plies before this move, oldest first (position before and move).
+    pub earlier: &'a [(Chess, Move)],
+    /// The reference's main line from `before` (`Tree::main_line`: on through the game while the
+    /// best move is the move played, then that position's best line); empty outside a game.
+    pub main_line: &'a [String],
+    /// The same from `after` (the line the reference reads after the move), and from the position
+    /// after the game's reply; empty when unknown.
+    pub main_line_after: &'a [String],
+    pub main_line_next: &'a [String],
     pub after_is_draw: bool,
     pub is_book: bool,
     pub phase_after: Phase,
+    /// The reference's endgame after the move (`board::reference_endgame`), for Brilliant.
+    pub endgame_after: bool,
     /// The move is not the game's first (Great Find needs a position that was not chosen).
     pub has_previous_move: bool,
     /// Best move of a shallow search of `before`, where one was made.
@@ -260,8 +282,32 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
         facts.material.loses_material_or_mated = loses_more_than_best_line || permits || mated;
     }
     let good_grade = matches!(grade, Some(Precision::Best | Precision::Excellent));
+    let endgame_after = if cfg.brilliant.ref_game_phase {
+        input.endgame_after
+    } else {
+        input.phase_after == Phase::Endgame
+    };
     let endgame_gain_ok = |walk: &LineMaterial, min: i32| {
-        input.phase_after != Phase::Endgame || walk.max - walk.start >= min
+        !endgame_after
+            || if cfg.brilliant.endgame_net_gain {
+                max_material_gain(
+                    m,
+                    after,
+                    &Replies {
+                        lines: input.after_lines,
+                        next_uci: input.next_uci,
+                        next_eval: input.next_eval,
+                        next_pv: input.next_pv,
+                        next_main_line: input.main_line_next,
+                    },
+                    rating,
+                    horizon,
+                    cfg,
+                )
+                .is_some_and(|gain| gain >= min)
+            } else {
+                walk.max - walk.start >= min
+            }
     };
     let recapture = is_recapture(input.previous, m);
     let oc = |v: Value| expected_outcome(v, rating, cfg);
@@ -304,39 +350,244 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
                 .mate_moves()
                 .is_some_and(|n| n < 0)
         });
+    // The other moves the reference's tree holds scored at the parent: its first lines
+    // (`ref_review_lines`), the played move left out.
+    let read = match bc.ref_review_lines {
+        0 => usize::MAX,
+        k => k as usize,
+    };
+    let siblings = || {
+        lines
+            .iter()
+            .take(read)
+            .filter(|l| l.pv.first().map(String::as_str) != Some(uci))
+    };
     // Defence by another move: another candidate move, graded Good
-    // or better, loses no material along its line.
-    let alt_defends = lines
-        .iter()
-        .filter(|l| l.pv.first().map(String::as_str) != Some(uci))
-        .any(|l| {
+    // or better, loses no material along its line. Read only by the relative-pin rule.
+    let alt_defends = bc.ref_relative_pin_defensible
+        && siblings().any(|l| {
             let alt_value = Value::after_move(eval_after_first_move(l, mover), mover);
             let alt_ep = node_expected_points(alt_value, false, rating);
             ep_best - alt_ep <= cfg.precision_thresholds[1]
-                && walk_line(before, mover_color, &l.pv, 64).lost() < 1
+                && if bc.ref_critical_sequences {
+                    // `material_lost` of the other move: what the opponent gains along its line.
+                    sequence_material_gain(
+                        before,
+                        mover_color.other(),
+                        &l.pv,
+                        bc.ref_stable_sequences,
+                    ) < 1
+                } else {
+                    walk_line(before, mover_color, &l.pv, 64).lost() < 1
+                }
         });
-    let any_sacrifice = sacrifice(
+    // The move evades a mate threat (the reference's `is_mate_evasion`): passing would get the
+    // mover mated within five moves (the null-move threat search) while its best move does not,
+    // and the move itself does not get mated. Then the pieces it leaves standing are not given
+    // up, unless every other searched move gets mated (`is_only_move_evading_mate`).
+    let mated = |v: Value| v.mate_moves().is_some_and(|n| n < 0);
+    let mate_threat = input.threat_before.is_some_and(
+        |t| matches!(t.eval, Eval::Mate { winner, moves } if winner == opponent && moves <= 5),
+    ) && !mated(best_value);
+    let only_mate_evasion =
+        siblings().all(|l| mated(Value::after_move(eval_after_first_move(l, mover), mover)));
+    let mate_evasion =
+        bc.ref_mate_evasion && mate_threat && !mated(played_value) && !only_mate_evasion;
+    // The moves graded Best or Excellent here (`excellent_moves`), for the trapped theme.
+    let excellent: Vec<Move> = lines
+        .iter()
+        .take(read)
+        .filter(|l| {
+            let v = Value::after_move(eval_after_first_move(l, mover), mover);
+            ep_best - node_expected_points(v, false, rating) <= cfg.precision_thresholds[0]
+        })
+        .filter_map(|l| l.pv.first().and_then(|u| board::parse_uci(before, u)))
+        .collect();
+    // The trapped theme reads the review's main line (`Tree::main_line`) through the node before
+    // the move.
+    let main_line = if bc.ref_main_line && !input.main_line.is_empty() {
+        input.main_line
+    } else {
+        &best_line.pv[..]
+    };
+    // Captures of the mover's pieces after which the mover mates within five moves, among the
+    // replies the review holds scored (its lines and the reply played): the reference's exception
+    // to its pinned-attacker tests (`0x238cf80`).
+    let mating_captures = if bc.ref_mating_capture {
+        let mates_soon =
+            |e: Eval| matches!(e, Eval::Mate { winner, moves } if winner == mover && moves <= 5);
+        input
+            .after_lines
+            .iter()
+            .take(read)
+            .map(|l| (l.pv.first().map(String::as_str), l.eval))
+            .chain(
+                input
+                    .next_uci
+                    .zip(input.next_eval)
+                    .map(|(u, e)| (Some(u), e)),
+            )
+            .filter(|&(_, e)| mates_soon(e))
+            .filter_map(|(first, _)| first.and_then(|u| board::parse_uci(after, u)))
+            .filter(|r| r.is_capture())
+            .map(board::captured_square)
+            .fold(shakmaty::Bitboard::EMPTY, |mut acc, s| {
+                acc.add(s);
+                acc
+            })
+    } else {
+        shakmaty::Bitboard::EMPTY
+    };
+    let line_facts = LineFacts {
+        alt_defends,
+        mate_evasion,
+        main_line: Some(main_line),
+        earlier: input.earlier,
+        excellent: &excellent,
+        mating_captures,
+    };
+    let any_sacrifice = sacrifice_in_context(
         before,
         m,
         bc,
         high_rated,
         prev.own_ignored_threat,
         input.own_history,
-        alt_defends,
+        &line_facts,
     );
-    let given_up = any_sacrifice.filter(|_| qualifies);
+    // The reference's DECOY pays off (`0x239e000`): the move wins material
+    // (`wins_material_board_event`) or mates, and the mover does not get mated.
+    let pays_cell = std::cell::OnceCell::new();
+    let pays = || {
+        *pays_cell.get_or_init(|| {
+            let mating =
+                played_mate.is_some_and(|n| n >= 0) && oc(played_value) >= ExpectedOutcome::Winning;
+            let mated = played_mate.is_some_and(|n| n < 0);
+            let wins = || {
+                if bc.ref_critical_sequences {
+                    // The line after the move: the review's main line from the position after it
+                    // (`primary_line_sequence` on the move's node).
+                    let pv_after = if bc.ref_main_line && !input.main_line_after.is_empty() {
+                        input.main_line_after
+                    } else {
+                        played_pv.get(1..).unwrap_or(&[])
+                    };
+                    reference_wins_material(
+                        input.earlier,
+                        before,
+                        m,
+                        pv_after,
+                        bc.ref_stable_sequences,
+                    )
+                } else {
+                    played_walk.net() > cfg.great_find.wins_material_min_gain_cp
+                }
+            };
+            !mated && (mating || wins())
+        })
+    };
+    // The static lure's mate path: the bait's capture by the least valuable capturer is scored as
+    // a mate by the mover (among the replies the review holds), and the capturer guarded the square
+    // of the mover's next move on that line.
+    let capture_mates = sacrifice_acceptance(m, after).is_some_and(|cap| {
+        let Some(take) = board::parse_uci(after, &cap) else {
+            return false;
+        };
+        let scored = input
+            .after_lines
+            .iter()
+            .take(read)
+            .find(|l| l.pv.first() == Some(&cap))
+            .map(|l| (l.eval, l.pv.get(1).cloned()))
+            .or_else(|| {
+                (input.next_uci == Some(cap.as_str()))
+                    .then(|| {
+                        input
+                            .next_eval
+                            .map(|e| (e, input.main_line_next.first().cloned()))
+                    })
+                    .flatten()
+            });
+        let Some((Eval::Mate { winner, .. }, Some(next))) = scored else {
+            return false;
+        };
+        let guard = take
+            .from()
+            .map_or(shakmaty::Bitboard::EMPTY, |f| after.board().attacks_from(f));
+        let mut taken = after.clone();
+        taken.play_unchecked(take);
+        winner == mover && board::parse_uci(&taken, &next).is_some_and(|n| guard.contains(n.to()))
+    });
+    let lure = LureFacts {
+        capture_mates,
+        main_line_after: input.main_line_after,
+    };
+    let decoy = bc
+        .ref_decoy
+        .then(|| {
+            reference_decoy(before, m, pays).or_else(|| {
+                bc.ref_static_lure
+                    .then(|| reference_static_lure(before, m, bc, &lure, pays))
+                    .flatten()
+            })
+        })
+        .flatten();
     let opponent_lost = node_expected_points(opponent_value_before, input.before_is_draw, 2000)
         < bc.opponent_lost_ep;
     let balance_after = board::balance(after.board(), mover_color);
+    // A moved piece given up by the best move that mates within five moves skips the material
+    // rule, unless the second line mates too (the reference's mating direct sacrifices).
+    let mating_sacrifice = |s: &Sacrifice| {
+        bc.mate_skips_material_rule
+            && s.kind == SacrificeKind::Moved
+            && is_best
+            && played_mate.is_some_and(|n| (1..=5).contains(&n))
+            && !lines.get(1).is_some_and(|alt| {
+                Value::after_move(eval_after_first_move(alt, mover), mover)
+                    .mate_moves()
+                    .is_some_and(|n| n >= 0)
+            })
+    };
+    // Each piece given up is its own event; one that passes the material rule is enough.
+    let passes_material_rule = |s: &Sacrifice| {
+        mating_sacrifice(s)
+            || material_gate(balance_after, see::value(s.role) + bc.material_margin_cp)
+            || !opponent_lost
+    };
+    // The reference's rook-for-minors trades (ROOK_FOR_MINORS_GOOD, ROOK_PAWN_FOR_MINORS): the
+    // move takes a minor piece and concludes a rook (and pawn) for two minors.
+    let trade = bc
+        .ref_rook_for_minors
+        .then(|| {
+            let pv_after = if bc.ref_main_line && !input.main_line_after.is_empty() {
+                input.main_line_after
+            } else {
+                played_pv.get(1..).unwrap_or(&[])
+            };
+            reference_rook_for_minors(input.earlier, before, m, pv_after)
+        })
+        .flatten();
+    let given_up = [any_sacrifice, decoy, trade]
+        .into_iter()
+        .flatten()
+        .filter(|_| qualifies)
+        .find(passes_material_rule)
+        .or(any_sacrifice.or(decoy).or(trade).filter(|_| qualifies));
+    // The reference's UNDERPROMOTION Brilliant: the best move promotes to a knight, bishop or rook
+    // in a critical position (its CRITICAL event); no piece need be given up, and neither the
+    // material rule nor the endgame test applies.
+    let underpromotion = bc.ref_underpromotion
+        && position_critical
+        && m.promotion().is_some_and(|r| r != Role::Queen);
     facts.events.brilliant = bc.enabled
         && qualifies
         && answers_check_ok
-        && !threatens_promotion(before, m)
+        && !threatens_promotion(before, m, !bc.ref_underpromotion)
         && !captures_promotion_threat(before, m)
         && ep_played >= bc.min_ep_after
-        && given_up
-            .is_some_and(|s| material_gate(balance_after, see::value(s.role)) || !opponent_lost)
-        && (position_critical || endgame_gain_ok(&played_walk, bc.endgame_min_gain_cp));
+        && (underpromotion
+            || (given_up.as_ref().is_some_and(passes_material_rule)
+                && (position_critical || endgame_gain_ok(&played_walk, bc.endgame_min_gain_cp))));
 
     // Great: a
     // Best or Excellent move that is not easy to find and is a key moment after the opponent's
@@ -489,9 +740,9 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
         // The reference's IGNORES_THREAT base event, whatever the move's grade: the walk-back of
         // the same side's later moves reads it.
         ignored_threat: if bc.reference_standing {
-            (!after.is_check() && !before.is_check() && !m.is_promotion())
+            (!after.is_check() && !before.is_check() && !m.is_promotion() && !mate_evasion)
                 .then(|| {
-                    reference_ignored_threat(before, after, m, input.own_history, bc, alt_defends)
+                    reference_ignored_threat(before, after, m, input.own_history, bc, &line_facts)
                 })
                 .flatten()
         } else {
@@ -508,6 +759,186 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
         facts,
         outcome,
     }
+}
+
+/// The opponent's replies to a move that the reference's tree holds scored: its engine lines (the
+/// reference's review reads two per position), the reply played in the game with the search after
+/// it, and the capture of a piece the move gives up by exchange (`sacrifice_acceptance`, which the
+/// reference searches on purpose; here only when it is one of the engine lines).
+struct Replies<'a> {
+    lines: &'a [EngineLine],
+    next_uci: Option<&'a str>,
+    next_eval: Option<Eval>,
+    next_pv: &'a [String],
+    /// The review's main line after the reply played (`Tree::main_line` from that game position):
+    /// with `ref_main_line`, the line of that reply wherever it appears.
+    next_main_line: &'a [String],
+}
+
+/// The reference's `max_material_gain`, read by Brilliant's endgame test: over the replies graded
+/// Best or Excellent (`moves_better_than(n, 6)`), the most material the mover gains along the
+/// reply's line from the position after the move, so the move's own capture is left out
+/// (`material_lost` of the reply). With `ref_critical_sequences` the line is the reply, the
+/// mover's answer, and each next ply while it is critical or threat; otherwise the material walk.
+/// `None` when no reply was searched.
+fn max_material_gain(
+    m: Move,
+    after: &Chess,
+    replies: &Replies<'_>,
+    rating: i32,
+    horizon: u32,
+    cfg: &ReviewConfig,
+) -> Option<i32> {
+    let replier = side(after.turn());
+    let gainer = after.turn().other();
+    let bc = &cfg.brilliant;
+    let value = |l: &EngineLine| Value::after_move(eval_after_first_move(l, replier), replier);
+    let best = value(replies.lines.first()?);
+    let acceptance = sacrifice_acceptance(m, after);
+    let read = if bc.ref_review_lines == 0 {
+        usize::MAX
+    } else {
+        bc.ref_review_lines as usize
+    };
+    // The line of the reply played in the game: the review's main line through it.
+    let next_line = |next: &str| -> Vec<String> {
+        let rest = if bc.ref_main_line {
+            replies.next_main_line
+        } else {
+            replies.next_pv
+        };
+        std::iter::once(next.to_owned())
+            .chain(rest.iter().cloned())
+            .collect()
+    };
+    // (line, value for the replier, is the best reply)
+    let mut candidates: Vec<(Vec<String>, Value, bool)> = replies
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|&(k, l)| {
+            let first = l.pv.first().map(String::as_str);
+            k < read
+                || (first.is_some()
+                    && (first == replies.next_uci || first == acceptance.as_deref()))
+        })
+        .map(|(k, l)| {
+            let first = l.pv.first().map(String::as_str);
+            let pv = match replies.next_uci {
+                Some(next) if bc.ref_main_line && first == Some(next) => next_line(next),
+                _ => l.pv.clone(),
+            };
+            (pv, value(l), k == 0)
+        })
+        .collect();
+    if bc.ref_critical_sequences
+        && let (Some(next), Some(eval)) = (replies.next_uci, replies.next_eval)
+        && !candidates
+            .iter()
+            .any(|(pv, ..)| pv.first().map(String::as_str) == Some(next))
+    {
+        candidates.push((next_line(next), Value::after_move(eval, replier), false));
+    }
+    candidates
+        .into_iter()
+        .filter(|(_, v, is_best)| {
+            let graded = MoveFacts {
+                played: *v,
+                best,
+                played_is_draw: false,
+                best_is_draw: false,
+                played_is_best_move: *is_best,
+                rating,
+                is_book: false,
+                is_forced: false,
+                scored: true,
+                has_siblings: replies.lines.len() > 1,
+                events: MoveEvents::default(),
+                material: MaterialFacts::default(),
+                opponent_previous_ep_lost: None,
+                missed: MissedChances::default(),
+            };
+            matches!(
+                classification::precision(&graded, cfg),
+                Some(Precision::Best | Precision::Excellent)
+            )
+        })
+        .map(|(pv, ..)| {
+            if bc.ref_critical_sequences {
+                sequence_material_gain(after, gainer, &pv, bc.ref_stable_sequences)
+            } else {
+                let (gain, end) = line_material_gain(after, gainer, &pv, horizon);
+                pawn_tension_adjusted(gain, &end, gainer)
+            }
+        })
+        .max()
+}
+
+/// The reference's `sacrifice_acceptance`: when the move loses material by its own exchange and
+/// captured less than the moved piece is worth, the opponent's capture of the moved piece with its
+/// least valuable piece (the lowest square on a tie, a queen promotion first), as UCI.
+fn sacrifice_acceptance(m: Move, after: &Chess) -> Option<String> {
+    if m.is_castle() || after.legal_moves().is_empty() {
+        return None;
+    }
+    let to = m.to();
+    let moved = see::value(after.board().role_at(to)?);
+    let captured = m.capture().map_or(0, see::value);
+    if captured >= moved || see::reference::capture_gain(after, to) <= captured {
+        return None;
+    }
+    after
+        .legal_moves()
+        .into_iter()
+        .filter(|r| r.to() == to && r.is_capture())
+        .min_by_key(|r| {
+            (
+                see::value(r.role()),
+                r.from().map_or(64, u32::from),
+                u8::from(r.promotion() != Some(Role::Queen)),
+            )
+        })
+        .map(|r| r.to_uci(shakmaty::CastlingMode::Standard).to_string())
+}
+
+/// Material `gainer` gains along `pv` from `start` (the reference's `hist_line_lib::material_gain`):
+/// the value of the pieces it captures less the value of its pieces captured, less what the other
+/// side's promotions gain. Its own promotions gain nothing, and a piece promoted on the line is
+/// worth a pawn when it is captured. The line is walked as far as [`walk_line`] walks it. Returns
+/// the gain and the position at the end.
+fn line_material_gain(start: &Chess, gainer: Color, pv: &[String], horizon: u32) -> (i32, Chess) {
+    let walk = walk_line(start, gainer, pv, horizon);
+    let mut pos = start.clone();
+    let mut promoted = shakmaty::Bitboard::EMPTY;
+    let mut gain = 0;
+    for text in pv.iter().take(walk.plies as usize) {
+        let Some(mv) = board::parse_uci(&pos, text) else {
+            break;
+        };
+        let by_gainer = pos.turn() == gainer;
+        if let Some(role) = mv.capture() {
+            let at = board::captured_square(mv);
+            let worth = if promoted.contains(at) {
+                promoted.discard(at);
+                see::value(Role::Pawn)
+            } else {
+                see::value(role)
+            };
+            gain += if by_gainer { worth } else { -worth };
+        }
+        if let Some(from) = mv.from().filter(|f| promoted.contains(*f)) {
+            promoted.discard(from);
+            promoted.add(mv.to());
+        }
+        if let Some(role) = mv.promotion() {
+            promoted.add(mv.to());
+            if !by_gainer {
+                gain -= see::value(role) - see::value(Role::Pawn);
+            }
+        }
+        pos.play_unchecked(mv);
+    }
+    (gain, pos)
 }
 
 /// What the coach needs besides the move's judgement: the null-move threat searches around the

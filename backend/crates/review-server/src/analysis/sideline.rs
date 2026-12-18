@@ -237,6 +237,25 @@ pub fn judge_sideline(
         own_ignored_threat: None,
     };
 
+    // The threat searches the browser made, where they are of the positions the coach expects.
+    let threat_depth_on = cfg.coach.threat_search_depth > 0;
+    let usable = |expected: Option<Chess>, given: &Option<ThreatLine>| -> Option<EngineLine> {
+        let (expected, given) = (expected?, given.as_ref()?);
+        let pos: Chess = given.fen.parse::<Fen>().ok()?.into_position(mode).ok()?;
+        let first = given.line.pv.first()?;
+        (board::epd(&pos) == board::epd(&expected) && board::parse_uci(&expected, first).is_some())
+            .then(|| given.line.clone())
+    };
+    let prev_threat = usable(
+        board::null_move(before).filter(|_| threat_depth_on),
+        &request.threats.before,
+    );
+    let earlier: Vec<(Chess, Move)> = positions[..i]
+        .iter()
+        .cloned()
+        .zip(played[..i].iter().copied())
+        .collect();
+
     let input = MoveInput {
         before,
         after,
@@ -248,9 +267,23 @@ pub fn judge_sideline(
         before_is_draw: draws[i],
         eval_after,
         after_line: request.after.as_ref(),
+        after_lines: request.after.as_slice(),
+        next_uci: None,
+        next_eval: None,
+        next_pv: &[],
+        threat_before: prev_threat.as_ref(),
+        earlier: &earlier,
+        // No game goes on after a sideline move: the best line stands for the main line.
+        main_line: &[],
+        main_line_after: &[],
+        main_line_next: &[],
         after_is_draw: draws[i + 1],
         is_book,
         phase_after,
+        endgame_after: board::reference_endgame(&positions, &played)
+            .get(i + 1)
+            .copied()
+            .unwrap_or(phase_after == Phase::Endgame),
         has_previous_move: i > 0,
         // The "easy to find" search is not made for sidelines (it is off by default).
         shallow_best: None,
@@ -262,15 +295,6 @@ pub fn judge_sideline(
     };
     let judged = judge_move(&input, cfg);
 
-    // The threat searches the browser made, where they are of the positions the coach expects.
-    let threat_depth_on = cfg.coach.threat_search_depth > 0;
-    let usable = |expected: Option<Chess>, given: &Option<ThreatLine>| -> Option<EngineLine> {
-        let (expected, given) = (expected?, given.as_ref()?);
-        let pos: Chess = given.fen.parse::<Fen>().ok()?.into_position(mode).ok()?;
-        let first = given.line.pv.first()?;
-        (board::epd(&pos) == board::epd(&expected) && board::parse_uci(&expected, first).is_some())
-            .then(|| given.line.clone())
-    };
     let after_best = judged
         .best_move
         .filter(|_| !judged.played_is_best)
@@ -284,10 +308,6 @@ pub fn judge_sideline(
     let threat = usable(
         board::null_move(after).filter(|_| threat_depth_on && !after.legal_moves().is_empty()),
         &request.threats.after,
-    );
-    let prev_threat = usable(
-        board::null_move(before).filter(|_| threat_depth_on),
-        &request.threats.before,
     );
     let best_threat = usable(
         after_best

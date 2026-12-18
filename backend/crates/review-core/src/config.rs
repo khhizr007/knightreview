@@ -99,6 +99,104 @@ pub struct BrilliantConfig {
     /// No Brilliant for a mover already ahead by the sacrificed piece's value when the opponent's
     /// EP before the move, at rating 2000, was below this. Recovered: 0.10.
     pub opponent_lost_ep: f64,
+    /// The material rule above blocks only when the mover is ahead by at least the piece's value
+    /// plus this (cp). Recovered (newer reference library): 100.
+    pub material_margin_cp: i32,
+    /// A moved piece given up by the best move that mates within five moves skips the material
+    /// rule, unless the second line mates too. Recovered (newer reference library): on.
+    pub mate_skips_material_rule: bool,
+    /// The endgame gain is the reference's `max_material_gain`: over the opponent's replies graded
+    /// Best or Excellent, the most material the mover nets along the reply's line, counted from
+    /// the position after the move (one pawn left in tension counts as nothing). Off: the highest
+    /// balance along the played line, counted from before the move, so a capture that is taken
+    /// back counted as a gain. Recovered (newer reference library): on.
+    pub endgame_net_gain: bool,
+    /// A deflection that pays off counts as a sacrifice of the moved piece (the reference's
+    /// `DECOY` through an overloaded attacker): the piece lands where it is lost, strongly
+    /// threatened, its single attacker (not a pawn) is overloaded, and the line wins material or
+    /// mates. Recovered (newer reference library): on.
+    pub ref_decoy: bool,
+    /// The reference's other DECOY path, the static lure (`decoyed_piece_from_static_lure`): the
+    /// moved piece lands where taking it wins more than the move captured, the move pays off, the
+    /// least valuable capturer is not the king, and either taking leads to a mate through a square
+    /// the capturer guarded, or the moved piece attacks a trapped enemy piece while the move
+    /// threatens no mate; the moved piece threatens the mate or makes one of the most valuable
+    /// new threats, and (outside the mate path) the main line does not just take the capturer
+    /// back. Recovered (newer reference library): on.
+    pub ref_static_lure: bool,
+    /// A move that takes a minor piece and concludes a rook (or rook and pawn) for two minor
+    /// pieces counts for Brilliant like a sacrifice of that minor piece (the reference's
+    /// ROOK_FOR_MINORS_GOOD and ROOK_PAWN_FOR_MINORS events): over the move's capture sequence the
+    /// opponent loses two minor pieces and the mover the rook (and a pawn), within a pawn, and
+    /// after the move the opponent takes the rook before the mover makes an unforced move.
+    /// Recovered (newer reference library): on.
+    pub ref_rook_for_minors: bool,
+    /// An ignored piece's trapped and pin tests read the position before the move, as the
+    /// reference does, so a king move out of the pin line does not free the piece. Off: after the
+    /// move. Recovered (newer reference library): on.
+    pub ref_pins_before: bool,
+    /// The endgame of the endgame test is the reference's: the pieces left weigh 9 or less (a minor
+    /// piece 1, a rook 2, a queen 3), counted only after a move that neither gives check, nor
+    /// answers one, nor captures. Off: the app's own phase. Recovered (newer reference library): on.
+    pub ref_game_phase: bool,
+    /// Trapped (with `ref_trapped`) also as the reference builds it: a piece that attacks one of
+    /// its threateners worth at least itself is not trapped. Recovered (newer reference library):
+    /// on.
+    pub ref_trapped_counter: bool,
+    /// Trapped (with `ref_trapped`) also needs the reference's verification of the trapped theme:
+    /// the best line takes the piece within its tactical sequence, the piece's side loses material
+    /// over it, and no Best or Excellent move takes a threatener with profit. Recovered (newer
+    /// reference library): on.
+    pub ref_trapped_verified: bool,
+    /// The lines the reference reads through the game's positions follow the review's main line
+    /// (`Tree::main_line`, the primary line under the review's best-line policy): on through the
+    /// game while the best move is the move played, then that position's best line. They are the
+    /// trapped theme's verification line (from the position before the move), the decoy's pay-off
+    /// line (after the move) and the line of the game's reply in the endgame gain. Off: the engine
+    /// line of the position concerned. Recovered (newer reference library): on.
+    pub ref_main_line: bool,
+    /// The trapped theme's tactical sequence is anchored where the reference anchors it: at the
+    /// last position along the line where the piece is still trapped (a gap of one position
+    /// allowed), running back over the game's earlier plies and on along the line while each ply
+    /// is critical or threat. A threatener the piece's side takes with profit on the line, while
+    /// the piece is trapped, also clears it. Off: the sequence starts at the position before the
+    /// move. Recovered (newer reference library): on.
+    pub ref_trapped_anchor: bool,
+    /// The discovered attack of the disguised-trade test follows the reference's profile: a new
+    /// SEE-threatener on the line through the square the moved piece left, not counted when the
+    /// target can safely take the moved piece, nor (outside check) when it can safely take the
+    /// discoverer unless a bigger piece is also newly threatened. Off: any newly strong threat by
+    /// an uncovered slider. Recovered (newer reference library): on.
+    pub ref_discovered_profile: bool,
+    /// A move that evades a mate threat gives up no piece it leaves standing, unless every other
+    /// searched move gets mated (the reference's `is_mate_evasion` and
+    /// `is_only_move_evading_mate`). The threat is a mate within five moves found by the null-move
+    /// threat search before the move, when the best move escapes it. Recovered (newer reference
+    /// library): on.
+    pub ref_mate_evasion: bool,
+    /// Line material in Brilliant's tests follows the reference's tactical sequences
+    /// (`is_critical_or_threat`): a line runs while each ply captures, checks, answers a check,
+    /// promotes, retreats a threatened piece, or leaves a piece strongly threatened. It decides the
+    /// decoy's pay-off (`wins_material_board_event`), the endgame gain (`material_lost` of each
+    /// reply, the reply played in the game included) and the defence by another move. Off: the
+    /// material walk to the horizon. Recovered (newer reference library): on.
+    pub ref_critical_sequences: bool,
+    /// The tactical sequences (with `ref_critical_sequences`) follow the reference's stable
+    /// sequence exactly (`StableSequenceAlgorithmTemplate`): from the anchor ply back while the
+    /// current ply is critical or threat and on while it is. The first critical ply of the run
+    /// counts, a quiet anchor has no sequence, and a reply's line stops at the first quiet ply from
+    /// the reply on. Off: the earlier reading, one ply shorter at the start and running on from
+    /// the anchor's next ply. Recovered (newer reference library): on.
+    pub ref_stable_sequences: bool,
+    /// Engine lines per position the reference's review reads (its analysis record type is
+    /// `Depth20Multipv2`): the endgame gain looks at this many of the opponent's replies, besides
+    /// the reply played in the game and the sacrifice acceptance. 0 reads every line.
+    pub ref_review_lines: u32,
+    /// A promotion to a knight, bishop or rook by the best move in a critical position is
+    /// Brilliant (the reference's UNDERPROMOTION event, which needs its CRITICAL event and skips
+    /// the material and endgame tests); a promotion is not itself a promotion threat. Recovered
+    /// (newer reference library): on.
+    pub ref_underpromotion: bool,
     /// A moved piece counts only when the move's own exchange loses material (`is_safe`), so a
     /// plain trade is no sacrifice at any rating.
     pub moved_net_loss: bool,
@@ -137,8 +235,20 @@ pub struct BrilliantConfig {
     /// Trapped follows the reference's own rule instead of "threatened, no safe square".
     pub ref_decoded_trapped: bool,
     /// An ignored piece that is relatively pinned counts only if another Good-or-better move
-    /// loses no material.
+    /// loses no material (`defensible_by_alternative`, read with the reference's tactical
+    /// sequences). Recovered (newer reference library): on.
     pub ref_relative_pin_defensible: bool,
+    /// A pinned attacker does not stop a sacrifice when taking the piece gets the capturer mated
+    /// within five moves among the replies the review holds scored (the reference's exception in
+    /// its pinned-attacker tests, for the moved piece in high-rated games and for pieces left
+    /// standing). Recovered (newer reference library): on.
+    pub ref_mating_capture: bool,
+    /// A piece left standing is not given up when the move saves another piece from a strong
+    /// threat worth at least as much; only pieces still standing where they stood count as saved
+    /// (the reference's `saved_pieces` reads the mover's pieces after the move), so the moved
+    /// piece never does. Off: the moved piece counts as saved too. Recovered (newer reference
+    /// library): on.
+    pub ref_saved_standing: bool,
     /// In the left-standing sacrifice test, the threats the move created exclude only the
     /// SEE-threateners of the sacrificed square, not every geometric attacker.
     pub ref_created_see_threats: bool,
@@ -288,6 +398,24 @@ impl Default for BrilliantConfig {
             min_ep_after: 0.47,
             endgame_min_gain_cp: 200,
             opponent_lost_ep: 0.10,
+            material_margin_cp: 100,
+            mate_skips_material_rule: true,
+            endgame_net_gain: true,
+            ref_decoy: true,
+            ref_static_lure: true,
+            ref_rook_for_minors: true,
+            ref_pins_before: true,
+            ref_game_phase: true,
+            ref_trapped_counter: true,
+            ref_trapped_verified: true,
+            ref_main_line: true,
+            ref_trapped_anchor: true,
+            ref_discovered_profile: true,
+            ref_mate_evasion: true,
+            ref_critical_sequences: true,
+            ref_stable_sequences: true,
+            ref_review_lines: 2,
+            ref_underpromotion: true,
             moved_net_loss: true,
             counter_threat_excludes: true,
             standing_trade_excludes: true,
@@ -302,7 +430,9 @@ impl Default for BrilliantConfig {
             ref_deflection: true,
             ref_decoded_pins: true,
             ref_decoded_trapped: false,
-            ref_relative_pin_defensible: false,
+            ref_relative_pin_defensible: true,
+            ref_mating_capture: true,
+            ref_saved_standing: true,
             ref_created_see_threats: true,
             ref_safe_square_own: true,
             ref_threatened_king: true,

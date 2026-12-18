@@ -535,6 +535,38 @@ fn phases(game: &ParsedGame) -> Vec<Phase> {
         .collect()
 }
 
+/// The reference's main line from each game position (`Tree::main_line`, the review's primary
+/// line): the best child of each node from there on. A game position's best child is its best
+/// engine move. While that is the move played, the line runs on through the game; from the first
+/// position where it is not, it follows that position's best line. Where an earlier position's line
+/// also runs through a node, the reference keeps the child with the higher score; here the later
+/// position's analysis is taken.
+fn main_lines(game: &ParsedGame, infos: &[PositionInfo]) -> Vec<Vec<String>> {
+    let n = game.positions.len();
+    let mut out: Vec<Vec<String>> = vec![Vec::new(); n];
+    for k in (0..n).rev() {
+        let Some(best) = infos
+            .get(k)
+            .and_then(|x| x.analysis.as_ref())
+            .and_then(PositionAnalysis::best)
+        else {
+            continue;
+        };
+        out[k] = match game.moves.get(k) {
+            Some(p) if best.pv.first() == Some(&p.uci) => {
+                let mut line = Vec::with_capacity(1 + out.get(k + 1).map_or(0, Vec::len));
+                line.push(p.uci.clone());
+                if let Some(rest) = out.get(k + 1) {
+                    line.extend(rest.iter().cloned());
+                }
+                line
+            }
+            _ => best.pv.clone(),
+        };
+    }
+    out
+}
+
 struct MoveOutcome {
     ply: PlyReview,
     scored: ScoredMove,
@@ -577,6 +609,16 @@ fn build_review(
     });
     let highest_elo = white_elo.unwrap_or(0).max(black_elo.unwrap_or(0));
     let phases = phases(game);
+    let moves: Vec<shakmaty::Move> = game.moves.iter().map(|p| p.mv).collect();
+    let endgame = board::reference_endgame(&game.positions, &moves);
+    // The game's plies as (position before, move), for the reference's tactical sequences.
+    let earlier: Vec<(Chess, shakmaty::Move)> = game
+        .positions
+        .iter()
+        .cloned()
+        .zip(moves.iter().copied())
+        .collect();
+    let main_lines = main_lines(game, infos);
 
     let mut caps = Caps2State::with_score_scale(cfg.caps_score_scale);
     let mut outcomes: Vec<MoveOutcome> = Vec::with_capacity(game.moves.len());
@@ -621,9 +663,32 @@ fn build_review(
                 .analysis
                 .as_ref()
                 .and_then(PositionAnalysis::best),
+            after_lines: infos[i + 1]
+                .analysis
+                .as_ref()
+                .map_or(&[][..], |a| &a.lines[..]),
+            next_uci: game.moves.get(i + 1).map(|p| p.uci.as_str()),
+            next_eval: game.moves.get(i + 1).and(infos.get(i + 2)).map(|x| x.eval),
+            next_pv: game
+                .moves
+                .get(i + 1)
+                .and(infos.get(i + 2))
+                .and_then(|x| x.analysis.as_ref())
+                .and_then(PositionAnalysis::best)
+                .map_or(&[][..], |l| &l.pv[..]),
+            threat_before: infos[i].threat.as_ref(),
+            earlier: &earlier[..i],
+            main_line: &main_lines[i],
+            main_line_after: main_lines.get(i + 1).map_or(&[][..], |l| &l[..]),
+            main_line_next: game
+                .moves
+                .get(i + 1)
+                .and(main_lines.get(i + 2))
+                .map_or(&[][..], |l| &l[..]),
             after_is_draw: infos[i + 1].is_draw,
             is_book: book[i],
             phase_after,
+            endgame_after: endgame[i + 1],
             has_previous_move: i > 0,
             shallow_best: infos[i].shallow_best.as_deref(),
             opponent_previous_ep_lost,
