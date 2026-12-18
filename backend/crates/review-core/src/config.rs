@@ -129,7 +129,9 @@ pub struct BrilliantConfig {
     /// ROOK_FOR_MINORS_GOOD and ROOK_PAWN_FOR_MINORS events): over the move's capture sequence the
     /// opponent loses two minor pieces and the mover the rook (and a pawn), within a pawn, and
     /// after the move the opponent takes the rook before the mover makes an unforced move.
-    /// Recovered (newer reference library): on.
+    /// Recovered (newer reference library). Off by default: on the calibration games it finds 3
+    /// of the reference's Brilliants and adds 5 it does not give (tuning games; the holdout games
+    /// do not change).
     pub ref_rook_for_minors: bool,
     /// An ignored piece's trapped and pin tests read the position before the move, as the
     /// reference does, so a king move out of the pin line does not free the piece. Off: after the
@@ -403,7 +405,7 @@ impl Default for BrilliantConfig {
             endgame_net_gain: true,
             ref_decoy: true,
             ref_static_lure: true,
-            ref_rook_for_minors: true,
+            ref_rook_for_minors: false,
             ref_pins_before: true,
             ref_game_phase: true,
             ref_trapped_counter: true,
