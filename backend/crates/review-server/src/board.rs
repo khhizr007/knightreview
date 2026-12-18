@@ -114,6 +114,36 @@ pub fn raw_phase(board: &Board, ply: u32) -> Phase {
     }
 }
 
+/// The reference's endgame (phase 2 of its game-phase registry, `GamePhaseV2`) for each position of a
+/// game (`positions[k + 1]` follows `moves[k]`). The pieces left on both sides weigh 9 or less (a
+/// minor piece 1, a rook 2, a queen 3), counted at a position unless the game's next move gives
+/// check, answers one or captures (the last position always counts); the first position counts as
+/// it stands. Once reached it lasts. Not modelled: in the opening phase the reference reads the
+/// position's own move instead, and waits out development moves.
+pub fn reference_endgame(positions: &[Chess], moves: &[Move]) -> Vec<bool> {
+    let light = |b: &Board| {
+        (b.knights() | b.bishops()).count() + 2 * b.rooks().count() + 3 * b.queens().count() <= 9
+    };
+    let mut endgame = positions.first().is_some_and(|p| light(p.board()));
+    let mut out = vec![endgame];
+    for k in 0..moves.len() {
+        let Some(node) = positions.get(k + 1) else {
+            break;
+        };
+        let settled = match moves.get(k + 1) {
+            None => true,
+            Some(next) => {
+                !node.is_check()
+                    && !next.is_capture()
+                    && !positions.get(k + 2).is_some_and(Position::is_check)
+            }
+        };
+        endgame = endgame || (settled && light(node.board()));
+        out.push(endgame);
+    }
+    out
+}
+
 /// Squares of a move for board highlighting (castling uses king → destination).
 pub fn move_squares(m: Move) -> (Option<Square>, Square) {
     match m {
@@ -151,6 +181,42 @@ mod tests {
         assert_eq!(balance(pos.board(), Color::White), 0);
         assert_eq!(material(pos.board(), Color::White), 3900);
         assert_eq!(raw_phase(pos.board(), 0), Phase::Opening);
+    }
+
+    #[test]
+    fn reference_endgame_waits_for_a_quiet_next_move() {
+        // A queen trade leaves a rook and a bishop each: the position after the first capture
+        // (weight 9) does not count while the next move is a capture, and the endgame starts at the
+        // position the next quiet move leaves.
+        let start: Chess = "r3k3/1b6/8/3q4/3Q4/8/8/R1B1K3 w - - 0 1"
+            .parse::<Fen>()
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        let mut positions = vec![start];
+        let mut moves = Vec::new();
+        for uci in ["d4d5", "b7d5", "a1a2"] {
+            let pos = positions.last().unwrap().clone();
+            let m = parse_uci(&pos, uci).expect("legal");
+            let mut next = pos.clone();
+            next.play_unchecked(m);
+            moves.push(m);
+            positions.push(next);
+        }
+        assert_eq!(
+            reference_endgame(&positions, &moves),
+            vec![false, false, true, true]
+        );
+    }
+
+    #[test]
+    fn reference_endgame_counts_the_last_position() {
+        let start: Chess = "r3k3/8/8/8/8/8/8/R3K3 w - - 0 1"
+            .parse::<Fen>()
+            .unwrap()
+            .into_position(CastlingMode::Standard)
+            .unwrap();
+        assert_eq!(reference_endgame(&[start], &[]), vec![true]);
     }
 
     #[test]

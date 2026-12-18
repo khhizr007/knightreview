@@ -8,7 +8,9 @@
 use review_core::config::BrilliantConfig;
 use shakmaty::{Chess, Color, Move, Position, Role, Square};
 
-use super::see;
+// Every exchange in these tests follows the reference's rules (`see::reference`): pins and checks
+// that the exchange itself opens or closes count, a promotion on the square counts.
+use super::see::reference as see;
 use crate::board;
 
 /// Material profile of a line from the mover's point of view (cp).
@@ -137,6 +139,231 @@ pub fn pawn_tension_adjusted(gain: i32, end: &Chess, gainer: Color) -> i32 {
     }
 }
 
+/// The reference's `is_critical_or_threat` for one ply of a line (`before`, `m`, `after`): the move
+/// captures, gives check, answers a check or promotes; or after it a piece of either side is
+/// strongly threatened (SEE ≥ 200); or it is a retreat (`after_retreat`: a piece other than the
+/// king, SEE-threatened where it stood, moves without capturing to a square where it is not,
+/// castling aside). Tactical sequences run while their plies pass this test.
+pub fn critical_or_threat(before: &Chess, m: Move, after: &Chess) -> bool {
+    if m.is_capture() || m.is_promotion() || after.is_check() || before.is_check() {
+        return true;
+    }
+    let ab = after.board();
+    has_strong_threat(after)
+        || (!m.is_castle()
+            && m.role() != Role::King
+            && m.from()
+                .is_some_and(|f| !see_threateners(before.board(), f).is_empty())
+            && see_threateners(ab, m.to()).is_empty())
+}
+
+/// The plies of `pv` from `start`, as (position before, move, position after), up to the first move
+/// that does not parse.
+fn line_plies(start: &Chess, pv: &[String]) -> Vec<(Chess, Move, Chess)> {
+    let mut pos = start.clone();
+    let mut out = Vec::new();
+    for text in pv {
+        let Some(m) = board::parse_uci(&pos, text) else {
+            break;
+        };
+        let mut next = pos.clone();
+        next.play_unchecked(m);
+        out.push((pos, m, next.clone()));
+        pos = next;
+    }
+    out
+}
+
+/// The reference's `hist_line_lib::material_gain` over plies: the value of the pieces `gainer`
+/// captures less the value of its pieces captured, less what the other side's promotions gain. Its
+/// own promotions gain nothing, and a piece promoted on the line is worth a pawn when it is
+/// captured.
+fn plies_material_gain<'a>(
+    plies: impl IntoIterator<Item = &'a (Chess, Move, Chess)>,
+    gainer: Color,
+) -> i32 {
+    let mut promoted = shakmaty::Bitboard::EMPTY;
+    let mut gain = 0;
+    for (pos, mv, _) in plies {
+        let by_gainer = pos.turn() == gainer;
+        if let Some(role) = mv.capture() {
+            let at = board::captured_square(*mv);
+            let worth = if promoted.contains(at) {
+                promoted.discard(at);
+                see::value(Role::Pawn)
+            } else {
+                see::value(role)
+            };
+            gain += if by_gainer { worth } else { -worth };
+        }
+        if let Some(from) = mv.from().filter(|f| promoted.contains(*f)) {
+            promoted.discard(from);
+            promoted.add(mv.to());
+        }
+        if let Some(role) = mv.promotion() {
+            promoted.add(mv.to());
+            if !by_gainer {
+                gain -= see::value(role) - see::value(Role::Pawn);
+            }
+        }
+    }
+    gain
+}
+
+/// The reference's stable tactical sequence (`StableSequenceAlgorithmTemplate<is_critical_or_threat>`)
+/// around item `anchor` of a line with items `0..=last_item`: item 0 is its first position
+/// (critical when `first_critical`: a piece stands strongly threatened there) and item `k` the
+/// position after ply `k - 1`, critical when `critical(k - 1)` holds. The sequence runs back from
+/// the anchor while the current item is critical or threat, and on from it while the current item
+/// is, so it ends at the first quiet item on each side (or the line's ends). Returns its first and
+/// last item: the plies it counts are `first..last` (the moves into items `first + 1..=last`).
+fn stable_sequence(
+    anchor: usize,
+    last_item: usize,
+    first_critical: bool,
+    critical: impl Fn(usize) -> bool,
+) -> (usize, usize) {
+    let item_critical = |t: usize| {
+        if t == 0 {
+            first_critical
+        } else {
+            critical(t - 1)
+        }
+    };
+    let mut first = anchor;
+    while first > 0 && item_critical(first) {
+        first -= 1;
+    }
+    let mut last = anchor;
+    while last < last_item && item_critical(last) {
+        last += 1;
+    }
+    (first, last)
+}
+
+/// A piece of either side (not a king) stands strongly threatened (SEE ≥ 200) in `pos`: the
+/// threat half of `is_critical_or_threat`, for a line's first position.
+fn has_strong_threat(pos: &Chess) -> bool {
+    let b = pos.board();
+    (b.occupied() & !b.kings()).into_iter().any(|sq| {
+        b.color_at(sq)
+            .is_some_and(|c| see::see(b, sq, c.other()) >= STRONG_THREAT_CP)
+    })
+}
+
+/// The reference's `material_lost` of a move, read for `gainer`: the material `gainer` gains from
+/// `start` along the move's line `pv` (`loses_material_sequence`: the move, its reply, then on while
+/// each ply from the reply on is critical or threat), a gain of exactly one pawn left in pawn
+/// tension counting as nothing. With `stable` the sequence ends as the reference's stable sequence
+/// does, at the first quiet ply from the reply on (that ply included); without it, from the ply
+/// after the reply on.
+pub fn sequence_material_gain(start: &Chess, gainer: Color, pv: &[String], stable: bool) -> i32 {
+    let plies = line_plies(start, pv);
+    let end = if stable {
+        stable_sequence(
+            plies.len().min(2),
+            plies.len(),
+            has_strong_threat(start),
+            |j| {
+                let (b, m, a) = &plies[j];
+                critical_or_threat(b, *m, a)
+            },
+        )
+        .1
+    } else {
+        plies
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|(_, (b, m, a))| !critical_or_threat(b, *m, a))
+            .map_or(plies.len(), |(k, _)| k)
+    };
+    let gain = plies_material_gain(&plies[..end], gainer);
+    let last = plies[..end].last().map_or(start, |(_, _, a)| a);
+    pawn_tension_adjusted(gain, last, gainer)
+}
+
+/// The reference's WINS_MATERIAL event for a move (`wins_material_board_event` on
+/// `wins_material_sequence`): the mover gains material along the move's tactical sequence, one pawn
+/// left in pawn tension counting as nothing. The sequence runs back over the game's earlier plies
+/// (`earlier`, oldest first, as position before and move) and on along the move's line `pv_after`
+/// (the plies after the move). With `stable` it is the reference's stable sequence anchored at the
+/// move: back while each ply from the move down is critical or threat, on while each from the move
+/// up is, so a quiet move has none and the first critical ply of the run counts. Without it the
+/// earlier reading: material counted from the position before the run's first critical ply, and on
+/// along the line while each ply is critical. Not modelled: the extension to the end of a fork or
+/// skewer the move starts, and the test that the piece won was on the board before the move.
+pub fn reference_wins_material(
+    earlier: &[(Chess, Move)],
+    before: &Chess,
+    m: Move,
+    pv_after: &[String],
+    stable: bool,
+) -> bool {
+    let mover = before.turn();
+    let mut after = before.clone();
+    after.play_unchecked(m);
+    let n = earlier.len();
+    if stable {
+        // Ply j: the game's plies, then the move (ply n), then its line.
+        let mut tail = vec![(before.clone(), m, after.clone())];
+        tail.extend(line_plies(&after, pv_after));
+        let last_item = n + tail.len();
+        let first_pos = earlier.first().map_or(before, |(p, _)| p);
+        let (first, last) = stable_sequence(n + 1, last_item, has_strong_threat(first_pos), |j| {
+            let (b, mv, a) = history_ply(earlier, before, &tail, j);
+            critical_or_threat(b, mv, a)
+        });
+        let counted: Vec<(Chess, Move, Chess)> = (first..last)
+            .map(|j| {
+                let (b, mv, a) = history_ply(earlier, before, &tail, j);
+                (b.clone(), mv, a.clone())
+            })
+            .collect();
+        let gain = plies_material_gain(&counted, mover);
+        let end = counted.last().map_or(&after, |(_, _, a)| a);
+        return pawn_tension_adjusted(gain, end, mover) >= 1;
+    }
+    // Game plies from `first` on count (`earlier.len()` stands for the move itself).
+    let position_after = |k: usize| {
+        if k + 1 == n {
+            before
+        } else {
+            &earlier[k + 1].0
+        }
+    };
+    let mut first = n + 1;
+    while first >= 2 {
+        let k = first - 2;
+        if critical_or_threat(&earlier[k].0, earlier[k].1, position_after(k)) {
+            first -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut counted: Vec<(Chess, Move, Chess)> = (first..=n)
+        .map(|k| {
+            if k == n {
+                (before.clone(), m, after.clone())
+            } else {
+                (
+                    earlier[k].0.clone(),
+                    earlier[k].1,
+                    position_after(k).clone(),
+                )
+            }
+        })
+        .collect();
+    counted.extend(
+        line_plies(&after, pv_after)
+            .into_iter()
+            .take_while(|(b, mv, a)| critical_or_threat(b, *mv, a)),
+    );
+    let gain = plies_material_gain(&counted, mover);
+    let last = counted.last().map_or(&after, |(_, _, a)| a);
+    pawn_tension_adjusted(gain, last, mover) >= 1
+}
+
 /// How a move gives a piece up (the reference's base tags).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SacrificeKind {
@@ -147,6 +374,12 @@ pub enum SacrificeKind {
     /// The move leaves another piece newly en prise (`INDIRECT_SACRIFICE`), such as a piece
     /// left behind by castling or uncovered by the moved piece.
     LeftEnPrise,
+    /// The moved piece deflects an overloaded attacker, or lures a defender away (static lure),
+    /// and the move pays off (`DECOY`).
+    Decoy,
+    /// The move concludes a rook (or rook and pawn) for two minor pieces
+    /// (`ROOK_FOR_MINORS_GOOD`, `ROOK_PAWN_FOR_MINORS`); the piece is the minor it takes.
+    Trade,
 }
 
 /// A piece the mover gives up with a move.
@@ -164,9 +397,11 @@ pub struct Sacrifice {
 ///
 /// A piece is given up when the opponent wins at least `min_threat_cp` by capturing it (static
 /// exchange). Pawns count only with `pawns` (moved pawns; a pawn left standing never does).
-/// - **Moved piece:** it had a safe square it could have gone to. If it was already threatened,
-///   no other piece of at least its value (the mover's or the opponent's) was threatened, and
-///   the move does not save more than one other piece worth as much.
+/// - **Moved piece:** it was not doomed: it was safe where it stood or had a safe square to go to
+///   (`ref_safe_square_own`; without it only the squares it could go to count). If it was already
+///   threatened, no other piece of at least its value (the mover's, its king in check included
+///   with `ref_threatened_king`, or the opponent's) was threatened, and the move does not save more
+///   than one other piece worth as much.
 /// - **Ignored threat** (`ignored_threats`): a piece threatened before the move, which had a safe
 ///   square to go to, is still threatened after it, and the mover's previous move did not already
 ///   ignore it (`ignored_before`).
@@ -186,6 +421,55 @@ pub fn sacrifice(
     history: &[EarlierOwnMove],
     alt_defends: bool,
 ) -> Option<Sacrifice> {
+    sacrifice_in_context(
+        before,
+        m,
+        cfg,
+        high_rated,
+        ignored_before,
+        history,
+        &LineFacts {
+            alt_defends,
+            ..LineFacts::default()
+        },
+    )
+}
+
+/// What the engine lines of the position before a move say, for the reference's tests of the pieces
+/// the move leaves standing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LineFacts<'a> {
+    /// Another Good-or-better move loses no material (`defensible_by_alternative`).
+    pub alt_defends: bool,
+    /// The move evades a mate threat that another move evades too (`is_mate_evasion` without
+    /// `is_only_move_evading_mate`): no piece left standing is given up.
+    pub mate_evasion: bool,
+    /// The review's main line from the position before the move (its first move is the best move
+    /// or, while that is the move played, the game's moves), for the trapped theme's verification.
+    /// `None` skips the verification.
+    pub main_line: Option<&'a [String]>,
+    /// The game's plies before the move, oldest first (position before and move): the trapped
+    /// theme's tactical sequence can start among them.
+    pub earlier: &'a [(Chess, Move)],
+    /// The moves graded Best or Excellent in the position before the move (`excellent_moves`).
+    pub excellent: &'a [Move],
+    /// Squares of the mover's pieces whose capture, among the replies the review holds scored,
+    /// gets the capturer mated within five moves (the reference's exception to its pinned
+    /// attacker tests).
+    pub mating_captures: shakmaty::Bitboard,
+}
+
+/// [`sacrifice`], with what the engine lines say about the pieces left standing (`facts`).
+pub fn sacrifice_in_context(
+    before: &Chess,
+    m: Move,
+    cfg: &BrilliantConfig,
+    high_rated: bool,
+    ignored_before: Option<Square>,
+    history: &[EarlierOwnMove],
+    facts: &LineFacts<'_>,
+) -> Option<Sacrifice> {
+    let mate_evasion = facts.mate_evasion;
     let mover = before.turn();
     let opponent = mover.other();
     let mut after = before.clone();
@@ -194,7 +478,9 @@ pub fn sacrifice(
         return None;
     }
     let captured = m.capture().map_or(0, see::value);
-    let discovered = if cfg.reference_moved {
+    let discovered = if cfg.reference_moved && cfg.ref_discovered_profile {
+        decoded_discovered_attack_value(before, &after, m)
+    } else if cfg.reference_moved {
         reference_discovered_attack_value(before, &after, m)
     } else {
         discovered_attack_value(before, &after, m)
@@ -225,7 +511,11 @@ pub fn sacrifice(
                 // `is_safe(n)`: the move's own exchange must lose material, so a trade is none.
                 (!cfg.moved_net_loss || s.see_gain > captured)
                     && if cfg.reference_safe_squares {
-                        has_reference_safe_square(before, from)
+                        if cfg.ref_safe_square_own {
+                            !reference_safe_squares(before, from).is_empty()
+                        } else {
+                            has_reference_safe_square(before, from)
+                        }
                     } else {
                         !safe_squares(before, from).is_empty()
                     }
@@ -239,6 +529,7 @@ pub fn sacrifice(
                             } else {
                                 1
                             },
+                            cfg.ref_threatened_king,
                         ))
                     && if cfg.reference_moved {
                         reference_saved_pieces(before, &after, from, s.see_gain) <= 1
@@ -246,20 +537,28 @@ pub fn sacrifice(
                         saved_pieces(before, &after, from, s.see_gain) <= 1
                     }
                     && worth_giving(role)
-                    // High-rated only: a capturer that is not
-                    // relatively pinned exists, and the move is no deflection.
+                    // High-rated only: a capturer that is not relatively pinned exists (or taking
+                    // the piece gets the capturer mated within five), and the move is no
+                    // deflection.
                     && (!high_rated
                         || !cfg.ref_deflection
-                        || (!(see_threateners(after.board(), m.to())
-                            & !pinned_attackers(after.board(), m.to(), true, cfg.ref_decoded_pins))
-                        .is_empty()
+                        || ((cfg.ref_mating_capture && facts.mating_captures.contains(m.to())
+                            || !(see_threateners(after.board(), m.to())
+                                & !pinned_attackers(
+                                    after.board(),
+                                    m.to(),
+                                    true,
+                                    cfg.ref_decoded_pins,
+                                ))
+                            .is_empty())
                             && !has_overloaded_attacker(after.board(), m.to(), captured)))
             });
         found.extend(moved);
     }
 
     // Pieces the move leaves standing.
-    let quiet_context = !after.is_check() && !before.is_check() && !m.is_promotion();
+    let quiet_context =
+        !after.is_check() && !before.is_check() && !m.is_promotion() && !mate_evasion;
     if quiet_context && cfg.reference_standing {
         let ab = after.board();
         let standing = |sq: Square, kind: SacrificeKind| {
@@ -272,13 +571,13 @@ pub fn sacrifice(
         };
         if cfg.ignored_threats {
             found.extend(
-                reference_ignored_threat(before, &after, m, history, cfg, alt_defends)
+                reference_ignored_threat(before, &after, m, history, cfg, facts)
                     .and_then(|sq| standing(sq, SacrificeKind::IgnoredThreat)),
             );
         }
         if cfg.left_en_prise {
             found.extend(
-                reference_indirect_sacrifice(before, &after, m, cfg)
+                reference_indirect_sacrifice(before, &after, m, cfg, facts)
                     .and_then(|sq| standing(sq, SacrificeKind::LeftEnPrise)),
             );
         }
@@ -322,17 +621,24 @@ pub fn sacrifice(
 }
 
 /// For a moved piece that was already threatened: another piece of at least its value (the
-/// mover's or the opponent's) was threatened too, so moving it is no sacrifice.
-fn mutual_or_bigger_threat(before: &Chess, from: Square, role: Role, min_threat: i32) -> bool {
+/// mover's or the opponent's) was threatened too, so moving it is no sacrifice. With `king`, the
+/// mover's king counts when it is in check (the reference's strongly-threatened set holds it, at
+/// the king's value), so a threatened piece moved to answer a check is no sacrifice.
+fn mutual_or_bigger_threat(
+    before: &Chess,
+    from: Square,
+    role: Role,
+    min_threat: i32,
+    king: bool,
+) -> bool {
     let mover = before.turn();
     let opponent = mover.other();
     let board = before.board();
     let value = see::value(role);
     let threatened = |sq: Square, by: Color| {
-        board
-            .role_at(sq)
-            .is_some_and(|r| r != Role::King && see::value(r) >= value)
-            && see::see(board, sq, by) >= min_threat
+        board.role_at(sq).is_some_and(|r| {
+            (r != Role::King || (king && by == opponent)) && see::value(r) >= value
+        }) && see::see(board, sq, by) >= min_threat
     };
     board
         .by_color(mover)
@@ -437,9 +743,66 @@ fn has_reference_safe_square(before: &Chess, from: Square) -> bool {
         b.discard_piece_at(from);
         b.set_piece_at(to, piece);
         // What the opponent then wins by capturing on `to` (never negative: it need not capture).
-        let lost = see::see(&b, to, opponent).max(0);
+        let lost = see::see_after(&b, to, opponent, Some(from)).max(0);
         captured - lost >= 0
     })
+}
+
+/// The reference's safe squares of the piece on `from` (`Piece::safe_squares`, the table
+/// `collect_eval_terms` fills). A destination is safe when the move's own exchange does not lose
+/// (SEE ≥ 0, so an even trade is safe). The destinations are the squares the piece attacks that
+/// its side does not hold, only along the pin line when it is pinned to its king; a pawn has its
+/// captures (en passant included) and its single push instead, and a king the squares the other
+/// side does not attack. Check is ignored. The square the piece stands on is safe when no capture
+/// there wins material (it is not SEE-threatened), so a piece that is safe where it stands always
+/// has a safe square. The reference's `is_safe` (the move lands safely) is membership in this set.
+pub(crate) fn reference_safe_squares(pos: &Chess, from: Square) -> shakmaty::Bitboard {
+    let board = pos.board();
+    let Some(piece) = board.piece_at(from) else {
+        return shakmaty::Bitboard::EMPTY;
+    };
+    let opponent = piece.color.other();
+    let pinned = crate::coach::facts::is_absolutely_pinned(board, from);
+    let king = board.king_of(piece.color);
+    let ep = pos.ep_square(shakmaty::EnPassantMode::Always).filter(|ep| {
+        piece.role == Role::Pawn
+            && pos.turn() == piece.color
+            && shakmaty::attacks::pawn_attacks(piece.color, from).contains(*ep)
+    });
+    let mut safe = shakmaty::Bitboard::EMPTY;
+    let destinations = pseudo_destinations(board, from)
+        | ep.map_or(shakmaty::Bitboard::EMPTY, shakmaty::Bitboard::from_square);
+    for to in destinations {
+        if pinned && !king.is_some_and(|k| shakmaty::attacks::aligned(from, to, k)) {
+            continue;
+        }
+        let mut b = board.clone();
+        b.discard_piece_at(from);
+        let captured = if Some(to) == ep {
+            // The pawn taken en passant stands beside `to`, on the rank the capturer left.
+            let taken = Square::from_coords(to.file(), from.rank());
+            b.discard_piece_at(taken);
+            see::value(Role::Pawn)
+        } else {
+            board.role_at(to).map_or(0, see::value)
+        };
+        if piece.role == Role::King {
+            // A king may not go where the other side attacks (its king included).
+            b.set_piece_at(to, piece);
+            if (b.attacks_to(to, opponent, b.occupied()) & b.by_color(opponent)).is_empty() {
+                safe.add(to);
+            }
+            continue;
+        }
+        b.set_piece_at(to, piece);
+        if captured - see::see_after(&b, to, opponent, Some(from)).max(0) >= 0 {
+            safe.add(to);
+        }
+    }
+    if see_threateners(board, from).is_empty() {
+        safe.add(from);
+    }
+    safe
 }
 
 /// A move the same side played earlier, nearest first (for the ignored-threat walk-back): the board
@@ -499,7 +862,7 @@ pub fn reference_ignored_threat(
     m: Move,
     history: &[EarlierOwnMove],
     cfg: &BrilliantConfig,
-    alt_defends: bool,
+    facts: &LineFacts<'_>,
 ) -> Option<Square> {
     let mover = before.turn();
     let opponent = mover.other();
@@ -523,17 +886,18 @@ pub fn reference_ignored_threat(
             return None;
         }
     }
-    sacrifice_of_not_moved(before, after, m, sq, true, cfg, alt_defends).then_some(sq)
+    sacrifice_of_not_moved(before, after, m, sq, true, cfg, facts).then_some(sq)
 }
 
 /// The reference's indirect-sacrifice test: of the mover's pieces strongly threatened after the
 /// move and not threatened before it, the most valuable one that is given up
-/// (`sacrifice_of_not_moved`).
+/// (`sacrifice_of_not_moved`). Of `facts` it reads only the mating captures.
 pub fn reference_indirect_sacrifice(
     before: &Chess,
     after: &Chess,
     m: Move,
     cfg: &BrilliantConfig,
+    facts: &LineFacts<'_>,
 ) -> Option<Square> {
     let mover = before.turn();
     let opponent = mover.other();
@@ -543,14 +907,18 @@ pub fn reference_indirect_sacrifice(
             && !(before.board().piece_at(sq) == after.board().piece_at(sq)
                 && see::see(before.board(), sq, opponent) >= THREAT_CP)
     });
+    let facts = LineFacts {
+        mating_captures: facts.mating_captures,
+        ..LineFacts::default()
+    };
     most_valuable(after.board(), candidates)
         .into_iter()
-        .find(|&sq| sacrifice_of_not_moved(before, after, m, sq, false, cfg, false))
+        .find(|&sq| sacrifice_of_not_moved(before, after, m, sq, false, cfg, &facts))
 }
 
 /// The reference's test that a piece left standing (not the moved one) is given up. Parts not
-/// modelled: the pinned-attacker and overloaded-attacker tests, the safe-promotion-square
-/// test and the defence by another move (a relatively pinned piece always passes).
+/// modelled: the verification of the pins its pinned-attacker test reads (a static pin stands
+/// for a verified one) and the overloaded attacker's full profile.
 fn sacrifice_of_not_moved(
     before: &Chess,
     after: &Chess,
@@ -558,8 +926,9 @@ fn sacrifice_of_not_moved(
     sq: Square,
     from_ignored: bool,
     cfg: &BrilliantConfig,
-    alt_defends: bool,
+    facts: &LineFacts<'_>,
 ) -> bool {
+    let alt_defends = facts.alt_defends;
     let mover = before.turn();
     let opponent = mover.other();
     let ab = after.board();
@@ -591,30 +960,56 @@ fn sacrifice_of_not_moved(
         .first()
         .map_or(0, |&s| see::see(ab, s, mover).max(0));
     let v_sq = see::see(ab, sq, opponent).max(0);
-    // Saved pieces: the move took a piece out of a strong threat worth at least as much.
+    // Saved pieces: the move took a piece out of a strong threat worth at least as much. With
+    // `ref_saved_standing` only pieces still standing where they stood count (the reference's
+    // `saved_pieces` reads the position after the move), so the moved piece is no saved piece.
     let saved = before.board().by_color(mover).into_iter().any(|s| {
         let threat = see::see(before.board(), s, opponent);
+        let standing = ab.piece_at(s) == before.board().piece_at(s);
         threat >= STRONG_THREAT_CP
             && threat >= v_sq
-            && !(ab.piece_at(s) == before.board().piece_at(s)
-                && see::see(ab, s, opponent) >= STRONG_THREAT_CP)
+            && (standing || !cfg.ref_saved_standing)
+            && !(standing && see::see(ab, s, opponent) >= STRONG_THREAT_CP)
     });
     if saved {
         return false;
     }
     if from_ignored {
-        let trapped = if cfg.ref_decoded_trapped {
-            decoded_trapped(ab, sq)
-        } else if cfg.ref_trapped {
-            is_trapped_piece(after, sq)
+        // The reference reads the piece as it stood before the move (`PieceView` on the parent):
+        // a piece the move unpins, a king stepping out of the pin line, still counts as pinned.
+        let (pos, pb) = if cfg.ref_pins_before {
+            (before, before.board())
         } else {
-            !has_reference_safe_square(after, sq)
+            (after, ab)
         };
-        if trapped || crate::coach::facts::is_absolutely_pinned(ab, sq) {
+        let trapped = if cfg.ref_decoded_trapped {
+            decoded_trapped(pb, sq)
+        } else if cfg.ref_trapped {
+            is_trapped_piece(pos, sq, cfg.ref_trapped_counter)
+                && (!cfg.ref_trapped_verified
+                    || facts.main_line.is_none_or(|line| {
+                        let earlier = if cfg.ref_trapped_anchor {
+                            facts.earlier
+                        } else {
+                            &[]
+                        };
+                        trapped_theme_holds(
+                            earlier,
+                            before,
+                            sq,
+                            line,
+                            facts.excellent,
+                            cfg.ref_trapped_anchor.then_some(cfg.ref_trapped_counter),
+                        )
+                    }))
+        } else {
+            !has_reference_safe_square(pos, sq)
+        };
+        if trapped || crate::coach::facts::is_absolutely_pinned(pb, sq) {
             return false;
         }
         // A relatively pinned piece counts only if another move could have defended it.
-        if cfg.ref_relative_pin_defensible && decoded_pin(ab, sq, opponent, None).0 && !alt_defends
+        if cfg.ref_relative_pin_defensible && decoded_pin(pb, sq, opponent, None).0 && !alt_defends
         {
             return false;
         }
@@ -635,8 +1030,11 @@ fn sacrifice_of_not_moved(
     if v_sq <= cap_val + v1 {
         return false;
     }
-    // The piece's attacker is pinned, or busy guarding something else.
-    if cfg.ref_pinned_attacker && !pinned_attackers(ab, sq, false, cfg.ref_decoded_pins).is_empty()
+    // The piece's attacker is pinned, or busy guarding something else. A pinned attacker does not
+    // count when taking the piece gets the capturer mated within five.
+    if cfg.ref_pinned_attacker
+        && !pinned_attackers(ab, sq, false, cfg.ref_decoded_pins).is_empty()
+        && !(cfg.ref_mating_capture && facts.mating_captures.contains(sq))
     {
         return false;
     }
@@ -695,6 +1093,80 @@ fn reference_discovered_attack_value(before: &Chess, after: &Chess, m: Move) -> 
     best
 }
 
+/// The reference's greatest discovered attack (`piece_value_of_greatest_discovered_attack`, from
+/// `discovered_attack_profile(n, strong)`): the value of the most valuable opponent piece (not the
+/// king) the move newly strongly threatens through a discovery. A discoverer is a new SEE-threatener
+/// of the target, other than the moved piece, on the line through the square the moved piece left,
+/// with that square between the two. The target does not count when it can safely take the moved
+/// piece (the moved piece stands on one of its safe squares). A discoverer the target can safely
+/// take counts only after a discovered check, or when taking it would not check the mover's king
+/// and the discoverer is worth less than the most valuable other piece the move newly strongly
+/// threatens. Castling discovers nothing.
+fn decoded_discovered_attack_value(before: &Chess, after: &Chess, m: Move) -> i32 {
+    let (Some(from), false) = (m.from(), m.is_castle()) else {
+        return 0;
+    };
+    let to = m.to();
+    let mover = before.turn();
+    let (bb, ab) = (before.board(), after.board());
+    let opponent_king = ab.king_of(mover.other());
+    let mover_king = ab.king_of(mover);
+    // The opponent's pieces the move newly strongly threatens.
+    let created: Vec<(Square, i32)> = ab
+        .by_color(mover.other())
+        .into_iter()
+        .filter(|&s| {
+            Some(s) != opponent_king
+                && see::see(ab, s, mover) >= STRONG_THREAT_CP
+                && !(bb.piece_at(s) == ab.piece_at(s) && see::see(bb, s, mover) >= STRONG_THREAT_CP)
+        })
+        .filter_map(|s| ab.role_at(s).map(|r| (s, see::value(r))))
+        .collect();
+    let mut best = 0;
+    for &(t, value) in &created {
+        if value <= best {
+            continue;
+        }
+        let line = shakmaty::attacks::ray(t, from);
+        let discoverers = see_threateners(ab, t)
+            & !see_threateners(bb, t)
+            & line
+            & !shakmaty::Bitboard::from_square(to);
+        if discoverers.is_empty() {
+            continue;
+        }
+        let safe = reference_safe_squares(after, t);
+        if safe.contains(to) {
+            continue;
+        }
+        let other = created
+            .iter()
+            .filter(|(s, _)| *s != t)
+            .map(|(_, v)| *v)
+            .max()
+            .unwrap_or(0);
+        let Some(target) = ab.piece_at(t) else {
+            continue;
+        };
+        let counts = discoverers.into_iter().any(|d| {
+            if !shakmaty::attacks::between(t, d).contains(from) {
+                return false;
+            }
+            if !safe.contains(d) || after.is_check() {
+                return true;
+            }
+            let checks = mover_king
+                .is_some_and(|k| shakmaty::attacks::attacks(d, target, ab.occupied()).contains(k));
+            let worth = ab.role_at(d).map_or(0, see::value);
+            !checks && worth < other
+        });
+        if counts {
+            best = value;
+        }
+    }
+    best
+}
+
 /// The reference's saved-pieces count for the moved piece: the mover's pieces other than
 /// the moved one that were strongly threatened before the move by at least `loss`, and no longer
 /// are.
@@ -724,7 +1196,7 @@ fn move_see(board: &shakmaty::Board, from: Square, to: Square) -> i32 {
     let mut b = board.clone();
     b.discard_piece_at(from);
     b.set_piece_at(to, mover);
-    captured - see::see(&b, to, mover.color.other()).max(0)
+    captured - see::see_after(&b, to, mover.color.other(), Some(from)).max(0)
 }
 
 /// The slider on `p` and the piece on `a` stand on one of the slider's lines with nothing between.
@@ -874,7 +1346,7 @@ fn capture_see(board: &shakmaty::Board, from: Square, sq: Square) -> i32 {
     let mut b = board.clone();
     b.discard_piece_at(from);
     b.set_piece_at(sq, mover);
-    see::value(target.role) - see::see(&b, sq, mover.color.other()).max(0)
+    see::value(target.role) - see::see_after(&b, sq, mover.color.other(), Some(from)).max(0)
 }
 
 /// SEE-threateners of `sq`: pieces of the other side whose own capture on `sq` wins at least
@@ -993,13 +1465,19 @@ fn pinned_attackers(
 /// on `sq` also guards one of its own pieces that it would stop guarding after capturing on `sq`,
 /// and winning that piece then pays back the threatened piece's value up to `v`.
 fn has_overloaded_attacker(board: &shakmaty::Board, sq: Square, v: i32) -> bool {
+    overloaded_attacker(board, sq, v).is_some()
+}
+
+/// The square of the overloaded attacker of the piece on `sq` (`overloaded_attacker_profile`), if
+/// there is one: see [`has_overloaded_attacker`].
+fn overloaded_attacker(board: &shakmaty::Board, sq: Square, v: i32) -> Option<Square> {
     let threateners = see_threateners(board, sq);
     let mut it = threateners.into_iter();
     let (Some(a), None) = (it.next(), it.next()) else {
-        return false;
+        return None;
     };
     let (Some(target), Some(attacker)) = (board.piece_at(sq), board.piece_at(a)) else {
-        return false;
+        return None;
     };
     let their = target.color.other();
     let occupied = board.occupied();
@@ -1010,19 +1488,436 @@ fn has_overloaded_attacker(board: &shakmaty::Board, sq: Square, v: i32) -> bool 
     let duties =
         board.by_color(their) & guards_now & !from_sq & !shakmaty::Bitboard::from_square(sq);
     let value = see::value(target.role);
-    duties.into_iter().filter(|&d| Some(d) != king).any(|d| {
-        let mut b = board.clone();
-        b.discard_piece_at(sq);
-        b.discard_piece_at(a);
-        let best = see::see(&b, d, target.color);
-        value - best <= v
+    duties
+        .into_iter()
+        .filter(|&d| Some(d) != king)
+        .any(|d| {
+            let mut b = board.clone();
+            b.discard_piece_at(sq);
+            b.discard_piece_at(a);
+            let best = see::see(&b, d, target.color);
+            value - best <= v
+        })
+        .then_some(a)
+}
+
+/// The reference's decoy by an overloaded attacker (`DECOY` through
+/// `decoyed_piece_from_overloaded_attacker`): the move is a deflection (`is_deflection`: no castling,
+/// the game goes on, the piece does not land on one of its safe squares, it is strongly threatened
+/// there and its single attacker is overloaded), that attacker is not a pawn, and the move pays off
+/// (`pays`: its line wins material or it mates). The piece given up is the moved one. Unlike the
+/// moved-piece test it asks nothing about where the piece came from, so a deflection the moved-piece
+/// test leaves out (in high-rated games) or a piece that was already threatened can count.
+pub fn reference_decoy(before: &Chess, m: Move, pays: impl FnOnce() -> bool) -> Option<Sacrifice> {
+    if m.is_castle() {
+        return None;
+    }
+    let from = m.from()?;
+    let mut after = before.clone();
+    after.play_unchecked(m);
+    if after.legal_moves().is_empty() {
+        return None;
+    }
+    let to = m.to();
+    if reference_safe_squares(before, from).contains(to) {
+        return None;
+    }
+    let ab = after.board();
+    let gain = see::see(ab, to, before.turn().other());
+    if gain < STRONG_THREAT_CP {
+        return None;
+    }
+    let captured = m.capture().map_or(0, see::value);
+    let attacker = overloaded_attacker(ab, to, captured)?;
+    if ab.role_at(attacker) == Some(Role::Pawn) || !pays() {
+        return None;
+    }
+    Some(Sacrifice {
+        square: to,
+        role: ab.role_at(to)?,
+        see_gain: gain,
+        kind: SacrificeKind::Decoy,
     })
 }
 
-/// `Piece::is_trapped` (theme 31). Inferred (the theme builder was not decoded): the piece is
-/// SEE-threatened and has no square it attacks where its own exchange does not lose.
-fn is_trapped_piece(pos: &Chess, sq: Square) -> bool {
-    !see_threateners(pos.board(), sq).is_empty() && !has_reference_safe_square(pos, sq)
+/// The reference's rook-for-minors trades, concluded by a move that takes a minor piece
+/// (`is_rook_for_minors_trade` and `is_rook_pawn_for_minors_trade`, the base tags
+/// ROOK_FOR_MINORS_GOOD and ROOK_PAWN_FOR_MINORS). The trade is the move's capture sequence: the
+/// stable sequence of captures, checks, check evasions and promotions (`is_critical`) around the
+/// move, over the game's plies `earlier` (oldest first) and on along the review's main line after
+/// the move (`pv_after`). The part of it before the move nets the opponent nothing; from the
+/// position before the move on, the opponent loses two minor pieces and the mover a rook (or a
+/// rook and a pawn) once equal losses cancel (`netted_captures`), the material within a pawn
+/// either way; and after the move the opponent takes the rook before the mover makes a move that
+/// is not forced (`0x23a4510`; a forced move answers a check). The event's piece is the minor
+/// piece the move takes, whose value Brilliant's material rule reads. Not modelled: a move
+/// answering a mate threat also counts as forced in the reference.
+pub fn reference_rook_for_minors(
+    earlier: &[(Chess, Move)],
+    before: &Chess,
+    m: Move,
+    pv_after: &[String],
+) -> Option<Sacrifice> {
+    if !matches!(m.capture(), Some(Role::Knight | Role::Bishop)) {
+        return None;
+    }
+    let mover = before.turn();
+    let opponent = mover.other();
+    let mut after = before.clone();
+    after.play_unchecked(m);
+    let n = earlier.len();
+    let mut tail = vec![(before.clone(), m, after.clone())];
+    tail.extend(line_plies(&after, pv_after));
+    let last_item = n + tail.len();
+    let (first, last) = stable_sequence(n + 1, last_item, false, |j| {
+        let (b, mv, a) = history_ply(earlier, before, &tail, j);
+        mv.is_capture() || mv.is_promotion() || a.is_check() || b.is_check()
+    });
+    let cloned = |range: std::ops::Range<usize>| -> Vec<(Chess, Move, Chess)> {
+        range
+            .map(|j| {
+                let (b, mv, a) = history_ply(earlier, before, &tail, j);
+                (b.clone(), mv, a.clone())
+            })
+            .collect()
+    };
+    if plies_material_gain(&cloned(first..n), opponent) != 0 {
+        return None;
+    }
+    let trade = cloned(n..last);
+    // Pieces each side loses over the trade, by role (pawn, knight, bishop, rook, queen), with
+    // equal losses cancelled.
+    let mut lost = [[0i32; 5], [0i32; 5]];
+    let index = |r: Role| match r {
+        Role::Pawn => Some(0),
+        Role::Knight => Some(1),
+        Role::Bishop => Some(2),
+        Role::Rook => Some(3),
+        Role::Queen => Some(4),
+        Role::King => None,
+    };
+    for (b, mv, _) in &trade {
+        if let Some(k) = mv.capture().and_then(index) {
+            // The side to move captures: the other side loses the piece.
+            lost[usize::from(b.turn() == mover)][k] += 1;
+        }
+    }
+    // lost[0]: the mover's pieces; lost[1]: the opponent's.
+    let [mut mine, mut theirs] = lost;
+    for (a, b) in mine.iter_mut().zip(theirs.iter_mut()) {
+        let common = (*a).min(*b);
+        *a -= common;
+        *b -= common;
+    }
+    let two_minors = theirs == [0, theirs[1], theirs[2], 0, 0] && theirs[1] + theirs[2] == 2;
+    let rook = mine == [0, 0, 0, 1, 0] || mine == [1, 0, 0, 1, 0];
+    if !two_minors || !rook || plies_material_gain(&trade, opponent).abs() > 100 {
+        return None;
+    }
+    // After the move, the opponent takes the rook before the mover makes an unforced move.
+    for j in n + 1..last {
+        let (b, mv, _) = history_ply(earlier, before, &tail, j);
+        if b.turn() == opponent {
+            if mv.capture() == Some(Role::Rook) {
+                // The event's piece is the minor piece the move takes; Brilliant's material rule
+                // reads its value.
+                let minor = m.capture()?;
+                return Some(Sacrifice {
+                    square: m.to(),
+                    role: minor,
+                    see_gain: see::value(minor),
+                    kind: SacrificeKind::Trade,
+                });
+            }
+        } else if !b.is_check() {
+            return None;
+        }
+    }
+    None
+}
+
+/// What the review holds about the bait's capture, for the reference's static lure.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LureFacts<'a> {
+    /// The bait's capture by the least valuable capturer is scored as a mate by the mover, and the
+    /// capturer guarded the square of the mover's next move on that line (`0x239e7f8`'s mate path).
+    pub capture_mates: bool,
+    /// The review's main line after the move (its first ply is the opponent's reply).
+    pub main_line_after: &'a [String],
+}
+
+/// The reference's decoy by a static lure (`DECOY` through `decoyed_piece_from_static_lure`): the
+/// move (not a castling or a promotion) puts the moved piece where taking it wins more than the
+/// move captured (`!is_safe`) and pays off (`pays`); the least valuable piece that can take it is
+/// not the king; either taking it leads to a mate through a square the capturer guarded
+/// (`facts.capture_mates`), or the moved piece attacks an enemy piece the move leaves newly
+/// trapped (the builder's initial trapped profile, not the capturer) while the move threatens no
+/// mate; the moved piece threatens the mating move, or makes one of the most valuable new
+/// threats; and, outside the mate path, the main line's move after the reply does not simply take
+/// the capturer. The piece given up is the moved one. Not modelled: mate threats deeper than one
+/// move (the reference reads its null-move threat search).
+pub fn reference_static_lure(
+    before: &Chess,
+    m: Move,
+    cfg: &BrilliantConfig,
+    facts: &LureFacts<'_>,
+    pays: impl FnOnce() -> bool,
+) -> Option<Sacrifice> {
+    if m.is_castle() || m.is_promotion() {
+        return None;
+    }
+    let mover = before.turn();
+    let opponent = mover.other();
+    let mut after = before.clone();
+    after.play_unchecked(m);
+    if after.legal_moves().is_empty() {
+        return None;
+    }
+    let to = m.to();
+    let ab = after.board();
+    let captured = m.capture().map_or(0, see::value);
+    let gain = see::see(ab, to, opponent);
+    if gain <= captured {
+        return None;
+    }
+    // The bait's capture (`0x23a3864`): the least valuable legal capturer.
+    let take = after
+        .legal_moves()
+        .into_iter()
+        .filter(|r| r.to() == to && r.is_capture())
+        .min_by_key(|r| {
+            (
+                see::value(r.role()),
+                r.from().map_or(64, u32::from),
+                u8::from(r.promotion() != Some(Role::Queen)),
+            )
+        })?;
+    let capturer = take.from()?;
+    if take.role() == Role::King {
+        return None;
+    }
+    // Enemy pieces the moved piece attacks that the move leaves newly trapped (the reference's
+    // initial trapped profiles), and a mate the mover would threaten if the opponent passed (one
+    // move deep).
+    let trapped_seen: Vec<Square> = (ab.attacks_from(to) & ab.by_color(opponent))
+        .into_iter()
+        .filter(|&s| {
+            builder_trapped(&after, s, cfg.ref_trapped_counter)
+                && !(before.board().piece_at(s) == ab.piece_at(s)
+                    && builder_trapped(before, s, cfg.ref_trapped_counter))
+        })
+        .collect();
+    let mating_move = board::null_move(&after).and_then(|p| {
+        p.legal_moves().into_iter().find(|t| {
+            let mut q = p.clone();
+            q.play_unchecked(*t);
+            q.is_checkmate()
+        })
+    });
+    if !(facts.capture_mates || (!trapped_seen.is_empty() && mating_move.is_none())) {
+        return None;
+    }
+    let threat_ok = mating_move.is_some_and(|t| t.from() == Some(to)) || {
+        // The most valuable enemy pieces the move newly strongly threatens; the moved piece must
+        // be among the pieces threatening one of them.
+        let created: Vec<Square> = ab
+            .by_color(opponent)
+            .into_iter()
+            .filter(|&s| {
+                ab.role_at(s).is_some_and(|r| r != Role::King)
+                    && see::see(ab, s, mover) >= STRONG_THREAT_CP
+                    && !(before.board().piece_at(s) == ab.piece_at(s)
+                        && see::see(before.board(), s, mover) >= STRONG_THREAT_CP)
+            })
+            .collect();
+        most_valuable(ab, created.into_iter())
+            .into_iter()
+            .any(|s| see_threateners(ab, s).contains(to))
+    };
+    if !threat_ok {
+        return None;
+    }
+    if !facts.capture_mates {
+        // The main line's move after the reply must not take the capturer, wherever it stands.
+        let mut p = after.clone();
+        let reply = facts
+            .main_line_after
+            .first()
+            .and_then(|u| board::parse_uci(&p, u));
+        let at = if reply == Some(take) { to } else { capturer };
+        if let Some(r) = reply {
+            p.play_unchecked(r);
+            if facts
+                .main_line_after
+                .get(1)
+                .and_then(|u| board::parse_uci(&p, u))
+                .is_some_and(|n| n.is_capture() && board::captured_square(n) == at)
+            {
+                return None;
+            }
+        }
+    }
+    // The trapped piece the move attacks is the capturer: that is an attraction, not a decoy.
+    if trapped_seen.contains(&capturer) || !pays() {
+        return None;
+    }
+    Some(Sacrifice {
+        square: to,
+        role: ab.role_at(to)?,
+        see_gain: gain,
+        kind: SacrificeKind::Decoy,
+    })
+}
+
+/// `PieceView::is_trapped` (theme 31, built in `collect_pieces_profiles` for knights, bishops, rooks
+/// and queens): the piece is SEE-threatened and has no flight square (a square it attacks, not held
+/// by its own side, where its own exchange does not lose). With `counter`, also as the reference
+/// builds it: a piece that attacks one of its threateners worth at least itself is not trapped.
+fn is_trapped_piece(pos: &Chess, sq: Square, counter: bool) -> bool {
+    let board = pos.board();
+    let threateners = see_threateners(board, sq);
+    if threateners.is_empty() || has_reference_safe_square(pos, sq) {
+        return false;
+    }
+    let own = board.role_at(sq).map_or(0, see::value);
+    !counter
+        || (threateners & board.attacks_from(sq))
+            .into_iter()
+            .filter_map(|a| board.role_at(a))
+            .map(see::value)
+            .max()
+            .is_none_or(|v| v < own)
+}
+
+/// A trapped-piece profile as the reference's builder makes it (`collect_pieces_profiles`, before
+/// any verification): a knight, bishop, rook or queen, not pinned to its king, that is trapped
+/// ([`is_trapped_piece`]).
+fn builder_trapped(pos: &Chess, sq: Square, counter: bool) -> bool {
+    let board = pos.board();
+    board
+        .role_at(sq)
+        .is_some_and(|r| !matches!(r, Role::Pawn | Role::King))
+        && !crate::coach::facts::is_absolutely_pinned(board, sq)
+        && is_trapped_piece(pos, sq, counter)
+}
+
+/// The reference's verification of a trapped piece (`ThemeImpl<31>::verify`, through
+/// `verify_profile` on the review's main line `line` from `pos`):
+/// - no move graded Best or Excellent at `pos` (`excellent`) takes one of the piece's threateners
+///   with another piece and wins at least a pawn by it (`attacker_is_worth_taking`);
+/// - the line captures the piece, no later than the end of the tactical sequence;
+/// - the piece's side loses material over that sequence (`hist_line_lib::material_gain`).
+///
+/// With `anchor` (`Some(counter)`, the counter rule of the trapped test), the sequence is the one
+/// the reference builds: around the last position along the line where the piece is still trapped
+/// (`profiles_for_history`, which allows a gap of one position), back over the game's plies
+/// `earlier` (oldest first, ending at `pos`) while each ply is critical or threat, and on along
+/// the line while each is. At each position of that run where the piece's side is to move, the
+/// line's move must not take a threatener with profit either. Not modelled: the run's positions
+/// before `pos`. Without `anchor` the sequence starts at `pos` and runs while its plies are
+/// critical or threat.
+fn trapped_theme_holds(
+    earlier: &[(Chess, Move)],
+    pos: &Chess,
+    sq: Square,
+    line: &[String],
+    excellent: &[Move],
+    anchor: Option<bool>,
+) -> bool {
+    let Some(piece) = pos.board().piece_at(sq) else {
+        return false;
+    };
+    let worth_taking = |b: &shakmaty::Board, at: Square, e: &Move| {
+        e.is_capture()
+            && e.from() != Some(at)
+            && see_threateners(b, at).contains(e.to())
+            && e.from()
+                .is_some_and(|f| capture_see(b, f, e.to()) >= THREAT_CP)
+    };
+    if excellent.iter().any(|e| worth_taking(pos.board(), sq, e)) {
+        return false;
+    }
+    let plies = line_plies(pos, line);
+    // Where the piece stands after each ply, up to the ply that captures it.
+    let mut at = sq;
+    let mut squares = Vec::new();
+    let mut captured_at = None;
+    for (k, (b, m, _)) in plies.iter().enumerate() {
+        if b.turn() != piece.color && m.is_capture() && board::captured_square(*m) == at {
+            captured_at = Some(k);
+            break;
+        }
+        if m.from() == Some(at) {
+            at = m.to();
+        }
+        squares.push(at);
+    }
+    let Some(captured_at) = captured_at else {
+        return false;
+    };
+    let Some(counter) = anchor else {
+        let end = plies
+            .iter()
+            .position(|(b, m, a)| !critical_or_threat(b, *m, a))
+            .unwrap_or(plies.len());
+        return captured_at < end && plies_material_gain(&plies[..end], piece.color) < 0;
+    };
+    // The run of positions along the line where the piece stays trapped; `last` indexes the
+    // positions after `pos` (0 is `pos` itself).
+    let mut last = 0;
+    for (k, &at) in squares.iter().enumerate() {
+        let t = k + 1;
+        let here = &plies[k].2;
+        if is_trapped_piece(here, at, counter) {
+            last = t;
+            if here.turn() == piece.color
+                && plies
+                    .get(t)
+                    .is_some_and(|(_, m, _)| worth_taking(here.board(), at, m))
+            {
+                return false;
+            }
+        } else if t - last >= 2 {
+            break;
+        }
+    }
+    // Plies over the game's history and the line: ply `j` leads from position `j` to `j + 1`,
+    // and position `n` is `pos`. Positions are the sequence's items.
+    let n = earlier.len();
+    let total = n + plies.len();
+    let first_pos = earlier.first().map_or(pos, |(p, _)| p);
+    let (start, end) = stable_sequence(n + last, total, has_strong_threat(first_pos), |j| {
+        let (b, m, a) = history_ply(earlier, pos, &plies, j);
+        critical_or_threat(b, m, a)
+    });
+    if n + captured_at + 1 > end {
+        return false;
+    }
+    let counted: Vec<(Chess, Move, Chess)> = (start..end)
+        .map(|j| {
+            let (b, m, a) = history_ply(earlier, pos, &plies, j);
+            (b.clone(), m, a.clone())
+        })
+        .collect();
+    plies_material_gain(&counted, piece.color) < 0
+}
+
+/// Ply `j` of the game's plies `earlier` (oldest first, ending at `pos`) followed by the line
+/// `plies` from `pos`, as (position before, move, position after).
+fn history_ply<'a>(
+    earlier: &'a [(Chess, Move)],
+    pos: &'a Chess,
+    plies: &'a [(Chess, Move, Chess)],
+    j: usize,
+) -> (&'a Chess, Move, &'a Chess) {
+    let n = earlier.len();
+    if j < n {
+        let after = earlier.get(j + 1).map_or(pos, |(p, _)| p);
+        (&earlier[j].0, earlier[j].1, after)
+    } else {
+        let (b, m, a) = &plies[j - n];
+        (b, *m, a)
+    }
 }
 
 /// Safe promotion squares of `c`: last-rank squares a pawn of `c` can
@@ -1056,7 +1951,7 @@ fn safe_promotion_squares(board: &shakmaty::Board, c: Color) -> shakmaty::Bitboa
                     role: Role::Queen,
                 },
             );
-            if see::see(&b, t, c.other()) <= 0 {
+            if see::see_after(&b, t, c.other(), Some(p)) <= 0 {
                 out.add(t);
             }
         }
@@ -1073,6 +1968,19 @@ pub fn is_only_safe_square(before: &Chess, m: Move) -> bool {
         Some(from) if !m.is_castle() && m.role() != Role::Pawn => {
             see::see(before.board(), from, before.turn().other()) > 0
                 && safe_squares(before, from) == [m.to()]
+        }
+        _ => false,
+    }
+}
+
+/// Great exclusion (`is_easy_to_find`), the reference's own test: the move lands safely (`is_safe`,
+/// its destination is among the moved piece's safe squares) and the piece has no other safe square
+/// ([`reference_safe_squares`]). A piece that is not SEE-threatened counts its own square, so only a
+/// threatened piece that goes to its only safe square qualifies. Castling never does.
+pub fn reference_only_safe_square(before: &Chess, m: Move) -> bool {
+    match m.from() {
+        Some(from) if !m.is_castle() => {
+            reference_safe_squares(before, from) == shakmaty::Bitboard::from_square(m.to())
         }
         _ => false,
     }
@@ -1109,14 +2017,15 @@ pub fn captures_free_piece(before: &Chess, m: Move, min_value: i32) -> bool {
     captured >= min_value && see::capture_gain(&after, m.to()) <= 0
 }
 
-/// Brilliant exclusion (`threatens_to_promote`): a pawn move that promotes or reaches the seventh
-/// rank.
-pub fn threatens_promotion(before: &Chess, m: Move) -> bool {
+/// Brilliant exclusion (`threatens_to_promote`): a pawn move that reaches the seventh rank, so the
+/// moved pawn threatens to promote. With `promotions`, a promotion counts too (the old rule; the
+/// reference reads the piece after the move, which a promotion has made a piece, not a pawn).
+pub fn threatens_promotion(before: &Chess, m: Move, promotions: bool) -> bool {
     let seventh = match before.turn() {
         Color::White => shakmaty::Rank::Seventh,
         Color::Black => shakmaty::Rank::Second,
     };
-    m.role() == Role::Pawn && (m.is_promotion() || m.to().rank() == seventh)
+    m.role() == Role::Pawn && ((promotions && m.is_promotion()) || m.to().rank() == seventh)
 }
 
 /// Brilliant exclusion (`captures_promotion_threat`): the move takes a pawn one step from
@@ -1200,6 +2109,121 @@ mod tests {
     }
 
     #[test]
+    fn deflecting_an_overloaded_attacker_is_a_decoy_when_it_pays() {
+        // ...Bxf2+: the queen on f4 is the bishop's only attacker and also guards the knight on
+        // a4, which ...Bxa4 wins once the queen takes on f2.
+        let p = pos("2r1k2r/pp3ppp/1qb1pn2/2b5/N4Q2/6P1/PP2PPBP/R1BR2K1 b k - 6 14");
+        let m = board::parse_uci(&p, "c5f2").unwrap();
+        assert_eq!(
+            reference_decoy(&p, m, || true),
+            Some(Sacrifice {
+                square: Square::F2,
+                role: Role::Bishop,
+                see_gain: 300,
+                kind: SacrificeKind::Decoy,
+            })
+        );
+        // No pay-off (the line wins nothing and mates nobody): no decoy.
+        assert_eq!(reference_decoy(&p, m, || false), None);
+        // A move to a safe square deflects nothing.
+        let quiet = board::parse_uci(&p, "c5e7").unwrap();
+        assert_eq!(reference_decoy(&p, quiet, || true), None);
+    }
+
+    #[test]
+    fn tactical_sequences_run_while_plies_are_critical() {
+        // A capture is critical; a quiet king move that leaves no piece strongly threatened (the
+        // e4 pawn is attacked, but winning it gains only a pawn) is not.
+        let p = pos("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1");
+        let ply = |uci: &str| {
+            let m = board::parse_uci(&p, uci).unwrap();
+            let mut after = p.clone();
+            after.play_unchecked(m);
+            critical_or_threat(&p, m, &after)
+        };
+        assert!(ply("e4d5"));
+        assert!(!ply("e1d2"));
+    }
+
+    #[test]
+    fn material_lost_reads_the_move_its_reply_and_the_tactical_plies() {
+        // The other move Nxe5 dxe5 trades a knight for a pawn: the opponent gains two pawns.
+        let p = pos("rnbqkb1r/ppp2ppp/3p1n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 4");
+        for stable in [false, true] {
+            let nxe5 = line(&["f3e5", "d6e5", "b1c3"]);
+            assert_eq!(sequence_material_gain(&p, Color::Black, &nxe5, stable), 200);
+            // A quiet move and quiet reply lose nothing.
+            let quiet = line(&["b1c3", "b8c6", "f1b5"]);
+            assert_eq!(sequence_material_gain(&p, Color::Black, &quiet, stable), 0);
+        }
+        // After a quiet reply the stable sequence stops: a later exchange does not count.
+        let late = line(&["b1c3", "b8c6", "f3e5", "d6e5"]);
+        assert_eq!(sequence_material_gain(&p, Color::Black, &late, true), 0);
+        assert_eq!(sequence_material_gain(&p, Color::Black, &late, false), 200);
+    }
+
+    #[test]
+    fn wins_material_runs_back_over_the_critical_plies_before_the_move() {
+        // Ne4 Nxe4 Bxe7 Nxf2, then Bxh7+ Kh8 Bxd8 Nxd1 Rxd1 Kxh7: from the quiet Ne4 on, White wins
+        // nothing (Nxe4 is the first critical ply and counts). The earlier reading started the
+        // count after Nxe4 and saw a knight won.
+        let mut at = pos("r1bq1rk1/p2nbppp/2p1pn2/1p4B1/3P4/2NBPN2/PP3PPP/R2QK2R w KQ - 2 10");
+        let mut earlier = Vec::new();
+        for uci in ["c3e4", "f6e4", "g5e7", "e4f2"] {
+            let m = board::parse_uci(&at, uci).expect("legal");
+            earlier.push((at.clone(), m));
+            at.play_unchecked(m);
+        }
+        let bxh7 = board::parse_uci(&at, "d3h7").expect("legal");
+        let after = line(&[
+            "g8h8", "e7d8", "f2d1", "a1d1", "h8h7", "d8e7", "f8e8", "e7d6",
+        ]);
+        assert!(!reference_wins_material(&earlier, &at, bxh7, &after, true));
+        assert!(reference_wins_material(&earlier, &at, bxh7, &after, false));
+    }
+
+    #[test]
+    fn a_trapped_piece_counts_only_when_the_best_line_wins_it() {
+        // The bishop on d6 is attacked by the c5 pawn and has nowhere to go: the best line
+        // ...Nxd5 cxd6 takes it, and Black loses material over the sequence.
+        let p = pos("5rr1/pkpqn3/1p1b4/2PPp1p1/1P2N2p/P6P/4QPP1/R3R1K1 b - - 0 27");
+        assert!(is_trapped_piece(&p, Square::D6, true));
+        let best = line(&["e7d5", "c5d6", "g5g4", "d6c7", "g4h3"]);
+        assert!(trapped_theme_holds(&[], &p, Square::D6, &best, &[], None));
+        // Anchored where the bishop is last trapped (after ...Nxd5), the sequence is cxd6 alone.
+        assert!(trapped_theme_holds(
+            &[],
+            &p,
+            Square::D6,
+            &best,
+            &[],
+            Some(true)
+        ));
+        // A line where the bishop is never taken does not verify the theme.
+        let quiet = line(&["b7a8"]);
+        assert!(!trapped_theme_holds(&[], &p, Square::D6, &quiet, &[], None));
+        assert!(!trapped_theme_holds(
+            &[],
+            &p,
+            Square::D6,
+            &quiet,
+            &[],
+            Some(true)
+        ));
+        // A Best move that takes the threatener with the trapped piece itself (...Bxc5) does not
+        // clear it.
+        let excellent = [board::parse_uci(&p, "d6c5").expect("legal")];
+        assert!(trapped_theme_holds(
+            &[],
+            &p,
+            Square::D6,
+            &best,
+            &excellent,
+            None
+        ));
+    }
+
+    #[test]
     fn bishop_sacrifice_on_f7_is_detected() {
         // Italian-style position: Bxf7+ Kxf7 gives a bishop for a pawn.
         let fen = "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5";
@@ -1257,19 +2281,29 @@ mod tests {
                 kind: SacrificeKind::LeftEnPrise,
             })
         );
-        // Counting only the moved piece: for newer players the knight is given up for a pawn, but
-        // in a high-rated game it is a disguised trade, since leaving f3 uncovers Qxg4.
+        // Counting only the moved piece: the knight is given up for a pawn. In a high-rated game the
+        // discovered attack Qxg4 does not make it a disguised trade under the reference's profile,
+        // since the bishop can take the queen first; the earlier discovered-attack rule said it did.
         let cfg = BrilliantConfig {
             left_en_prise: false,
             ignored_threats: false,
             ..Default::default()
         };
         let (p, m) = mv(fen, "f3e5");
+        for high_rated in [false, true] {
+            assert_eq!(
+                sacrifice(&p, m, &cfg, high_rated, None, &[], false).map(|s| s.role),
+                Some(Role::Knight)
+            );
+        }
+        let earlier_rule = BrilliantConfig {
+            ref_discovered_profile: false,
+            ..cfg
+        };
         assert_eq!(
-            sacrifice(&p, m, &cfg, false, None, &[], false).map(|s| s.role),
-            Some(Role::Knight)
+            sacrifice(&p, m, &earlier_rule, true, None, &[], false),
+            None
         );
-        assert_eq!(sacrifice(&p, m, &cfg, true, None, &[], false), None);
     }
 
     #[test]
@@ -1531,6 +2565,132 @@ mod tests {
                 color: Color::White,
                 role: Role::Pawn
             })
+        );
+    }
+
+    fn squares(list: &[Square]) -> shakmaty::Bitboard {
+        list.iter().copied().collect()
+    }
+
+    /// 18...Re8 left the queen on b4 behind the bishop on b3: 19.Bxf7+ uncovers Rb1's attack on it.
+    const DISCOVERED_BXF7: &str = "r1b1r1k1/1p3ppp/1p3n2/5P2/1q2pQ2/1B2B3/P1P3PP/1R3RK1 w - - 2 19";
+
+    #[test]
+    fn a_piece_safe_where_it_stands_is_not_doomed() {
+        // Every square the bishop can go to loses it (a4/c4 to the queen, d5 to the knight, e6 to
+        // the f7 pawn, f7 to the king), but it is safe on b3: the reference's safe squares hold b3.
+        let p = pos(DISCOVERED_BXF7);
+        assert_eq!(
+            reference_safe_squares(&p, Square::B3),
+            squares(&[Square::B3])
+        );
+        assert!(!has_reference_safe_square(&p, Square::B3));
+        let (p, m) = mv(DISCOVERED_BXF7, "b3f7");
+        let moved_only = |own: bool| BrilliantConfig {
+            ignored_threats: false,
+            left_en_prise: false,
+            ref_safe_square_own: own,
+            ..Default::default()
+        };
+        let bishop = Some(Sacrifice {
+            square: Square::F7,
+            role: Role::Bishop,
+            see_gain: 300,
+            kind: SacrificeKind::Moved,
+        });
+        assert_eq!(
+            sacrifice(&p, m, &moved_only(true), false, None, &[], false),
+            bishop
+        );
+        // Counting only the squares it could go to, the bishop looked doomed: no sacrifice.
+        assert_eq!(
+            sacrifice(&p, m, &moved_only(false), false, None, &[], false),
+            None
+        );
+        // In a high-rated game the discovered attack on the queen makes it a disguised trade.
+        assert_eq!(
+            sacrifice(&p, m, &moved_only(true), true, None, &[], false),
+            None
+        );
+    }
+
+    #[test]
+    fn reference_safe_squares_match_the_reference_table() {
+        // Values read from the reference's own table for these positions.
+        let p = pos(DISCOVERED_BXF7);
+        use Square::*;
+        assert_eq!(
+            reference_safe_squares(&p, B1),
+            squares(&[A1, B1, C1, D1, E1, B2])
+        );
+        assert_eq!(reference_safe_squares(&p, E3), squares(&[C1, D2, F2, E3]));
+        assert_eq!(
+            reference_safe_squares(&p, F4),
+            squares(&[F2, G3, F4, H4, G5, C7])
+        );
+        // A pawn has its single push, not its double one.
+        assert_eq!(reference_safe_squares(&p, G2), squares(&[G2, G3]));
+        let after = pos("r1b1r1k1/1p3Bpp/1p3n2/5P2/1q2pQ2/4B3/P1P3PP/1R3RK1 b - - 0 19");
+        // The queen is attacked by the rook: its own square is not safe.
+        assert_eq!(
+            reference_safe_squares(&after, B4),
+            squares(&[A3, C3, A4, A5, E7, F8])
+        );
+        assert_eq!(reference_safe_squares(&after, E8), squares(&[E7, D8, F8]));
+        // A king in check: only the squares the other side does not attack.
+        assert_eq!(reference_safe_squares(&after, G8), squares(&[F7, F8, H8]));
+        // En passant counts for the side to move.
+        let ep = pos("r1b1kb1r/4qp2/p2p3p/BppP2p1/3Np1P1/1BP4P/P1P1QP2/RN3RK1 w kq c6 0 15");
+        assert_eq!(reference_safe_squares(&ep, D5), squares(&[D5, C6]));
+        // A king may not step next to the other king.
+        let kings = pos("8/p4ppk/7p/5K2/1p6/8/8/3q4 b - - 1 44");
+        assert_eq!(reference_safe_squares(&kings, H7), squares(&[H7, G8, H8]));
+    }
+
+    #[test]
+    fn only_safe_square_follows_the_reference_table() {
+        // The e5 pawn is attacked; e4 is its only safe square (pawns count).
+        let (p, m) = mv(
+            "r1bq1rk1/1ppp1pb1/p1n2np1/4p3/2P5/1P2PN2/PB1PBPP1/RN1QK2R b KQ - 1 9",
+            "e5e4",
+        );
+        assert!(reference_only_safe_square(&p, m));
+        assert!(!is_only_safe_square(&p, m), "the legacy rule skips pawns");
+        // The h8 bishop is attacked by the queen; taking it on e5 is its only safe square, an even
+        // trade at worst (dxe5 wins the bishop back for the queen).
+        let (p, m) = mv(
+            "r4k1B/ppp5/3p2p1/2bPqb2/2P5/5R2/P5PP/R6K w - - 1 23",
+            "h8e5",
+        );
+        assert!(reference_only_safe_square(&p, m));
+        assert!(
+            !is_only_safe_square(&p, m),
+            "the legacy rule calls a trade unsafe"
+        );
+        // A piece that is safe where it stands has a second safe square: its own.
+        let (p, m) = mv("1r2k3/8/8/8/8/8/B7/4K3 w - - 0 1", "a2b1");
+        assert!(!reference_only_safe_square(&p, m));
+        // Still the only safe square once it is attacked.
+        let (p, m) = mv("1r2k3/8/8/8/8/1p6/B7/4K3 w - - 0 1", "a2b1");
+        assert!(reference_only_safe_square(&p, m));
+    }
+
+    #[test]
+    fn a_threatened_piece_moved_out_of_check_is_no_sacrifice() {
+        // White is in check from the g4 bishop and takes it with the queen the bishop attacked; the
+        // queen then stands en prise on g4. The king in check counts among the threatened pieces.
+        let fen = "r4rk1/ppp2pp1/7p/2N1p2Q/4N1bP/8/PP2KPq1/n7 w - - 2 19";
+        let (p, m) = mv(fen, "h5g4");
+        let cfg = |king: bool| BrilliantConfig {
+            ignored_threats: false,
+            left_en_prise: false,
+            ref_threatened_king: king,
+            ..Default::default()
+        };
+        assert_eq!(sacrifice(&p, m, &cfg(true), false, None, &[], false), None);
+        assert_eq!(
+            sacrifice(&p, m, &cfg(false), false, None, &[], false).map(|s| s.role),
+            Some(Role::Queen)
         );
     }
 }

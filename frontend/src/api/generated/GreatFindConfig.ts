@@ -39,4 +39,13 @@ critical_min_best_ep: number, critical_max_alternative_ep: number, critical_min_
  * this deep already picks the move as best. 0 turns it off (the default:
  * on the calibration games depths 4 to 8 found nearly every Great move).
  */
-easy_search_depth: number, };
+easy_search_depth: number, 
+/**
+ * "Easy to find" because the piece goes to its only safe square follows the reference
+ * (`is_easy_to_find`): the move lands on the piece's only safe square. The safe-square table
+ * holds the piece's own square when it is not SEE-threatened, so only a threatened piece
+ * qualifies; pawns count and an even trade is safe. Off: a threatened piece other than a
+ * pawn whose only legal move that cannot be won back by exchange is the move.
+ * Recovered: on.
+ */
+ref_only_safe_square: boolean, };
