@@ -48,4 +48,21 @@ decoded_opportunity: boolean,
  * Guard "drops material": a loss or gain of exactly one pawn that leaves the gainer's pawn
  * en prise to an enemy pawn (pawn tension) counts as nothing.
  */
-decoded_pawn_tension: boolean, };
+decoded_pawn_tension: boolean, 
+/**
+ * Guard A as the reference decides it (4.10.36, `0x20d1cf0`): the move lets the opponent force
+ * mate (PERMITS > FORCES_MATE: the opponent's best reply mates within `great_find.
+ * forces_mate_max_moves` more of its moves, the opponent's value after its own previous move
+ * is at most `great_find.forces_mate_max_previous_cp`, as the reference's FORCES_MATE event
+ * `0x1fc8ee8` asks, and the best move does not allow the same), or it loses more by the
+ * reference's `material_lost` (as for `ref_blunder_material`, along the review's main line for
+ * the move) than the best move's tactical run wins (`material_gain_in_sequence`: the stable
+ * sequence anchored at the best move, back over the game's earlier critical plies and on along
+ * its line, never below 0). A move into a mate that does not trip it can then be a Miss, and
+ * every move can be a missed brilliant, which only guard B blocks. Calibration (2,171 games,
+ * alone): Miss precision / recall 0.819 / 0.681 -> 0.839 / 0.720, Blunder 0.795 / 0.779 ->
+ * 0.828 / 0.785, 388 labels better and 106 worse, better on all four splits. Off: the line
+ * walk of `material_horizon_plies` loses at least a pawn more than the best line gains, and a
+ * move into a forced mate is never a Miss.
+ */
+ref_guard_a: boolean, };

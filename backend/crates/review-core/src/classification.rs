@@ -178,7 +178,8 @@ pub struct MaterialFacts {
     /// `material_lost` (cp) along the played line, if known.
     pub material_lost_cp: Option<i32>,
     /// Guard "A": the played move itself drops material (hangs a piece or loses
-    /// more than the best line gains).
+    /// more than the best line gains). With `miss.ref_guard_a` it is the reference's guard A, which
+    /// also holds when the move lets the opponent force mate soon.
     pub drops_material: bool,
 }
 
@@ -407,9 +408,11 @@ pub fn classify(f: &MoveFacts, cfg: &ReviewConfig) -> ClassificationOutcome {
 
     // Missed opportunities, checked against the unadjusted precision grade. A move that walks
     // into a forced mate is never a Miss (calibration: 1 of the reference's 319 Misses allows
-    // mate, 34 of its 228 Blunders do).
+    // mate, 34 of its 228 Blunders do). With `miss.ref_guard_a` the caller's guard A
+    // (`drops_material`) holds the reference's mate test instead (PERMITS > FORCES_MATE,
+    // `0x20d1cf0`), which every class but the missed brilliant reads.
     let walks_into_mate = f.played.mate_moves().is_some_and(|n| n < 0);
-    if grade >= Precision::Mistake && !walks_into_mate {
+    if grade >= Precision::Mistake && (cfg.miss.ref_guard_a || !walks_into_mate) {
         let a = f.material.drops_material;
         let b = f
             .opponent_previous_ep_lost
@@ -618,6 +621,51 @@ mod tests {
     }
 
     #[test]
+    fn reference_guard_a_lets_the_caller_decide_moves_into_mate() {
+        let mut cfg = ReviewConfig::default();
+        cfg.miss.ref_guard_a = false;
+        // The played move walks into a forced mate; the best move would have won a piece.
+        let mut f = facts(mate(Side::Black, 3).0, 0);
+        f.missed.free_piece = true;
+        // Without the reference's guard A a move into mate is never a Miss.
+        assert_eq!(
+            classify(&f, &cfg).classification,
+            Some(Classification::Blunder)
+        );
+        // With the reference's guard A the caller's guard decides: here the opponent's reply does
+        // not force mate soon enough for PERMITS > FORCES_MATE, so the missed free piece stands...
+        cfg.miss.ref_guard_a = true;
+        let out = classify(&f, &cfg);
+        assert_eq!(
+            (out.classification, out.miss_kind),
+            (Some(Classification::Miss), Some(MissKind::FreePiece))
+        );
+        // ...and where guard A holds (the reply forces mate), every class but the missed brilliant
+        // is blocked.
+        f.material.drops_material = true;
+        assert_eq!(
+            classify(&f, &cfg).classification,
+            Some(Classification::Blunder)
+        );
+        f.missed = MissedChances {
+            brilliant: true,
+            ..Default::default()
+        };
+        let out = classify(&f, &cfg);
+        assert_eq!(
+            (out.classification, out.miss_kind),
+            (Some(Classification::Miss), Some(MissKind::Brilliant))
+        );
+        // Without it a move into mate is never a Miss, whatever guard A says.
+        cfg.miss.ref_guard_a = false;
+        f.material.drops_material = false;
+        assert_eq!(
+            classify(&f, &cfg).classification,
+            Some(Classification::Blunder)
+        );
+    }
+
+    #[test]
     fn events_take_priority_over_precision() {
         let cfg = ReviewConfig::default();
         let mut f = facts(10, 30);
@@ -721,15 +769,24 @@ mod tests {
 
     #[test]
     fn walking_into_mate_from_a_playable_position_stays_a_blunder() {
-        let cfg = ReviewConfig::default();
+        let mut cfg = ReviewConfig::default();
         let mut f = facts(0, 50);
         f.played = mate(Side::Black, 2);
         assert_eq!(
             classify(&f, &cfg).classification,
             Some(Classification::Blunder)
         );
-        // Even when the best move would have won a piece: walking into mate is no Miss.
+        // Even when the best move would have won a piece: walking into a mate this soon trips the
+        // reference's guard A (the caller sets it), so it is no Miss...
         f.missed.free_piece = true;
+        f.material.drops_material = true;
+        assert_eq!(
+            classify(&f, &cfg).classification,
+            Some(Classification::Blunder)
+        );
+        // ...and without that guard walking into mate is never a Miss.
+        cfg.miss.ref_guard_a = false;
+        f.material.drops_material = false;
         assert_eq!(
             classify(&f, &cfg).classification,
             Some(Classification::Blunder)

@@ -300,30 +300,13 @@ pub fn reference_wins_material(
     pv_after: &[String],
     stable: bool,
 ) -> bool {
+    if stable {
+        return stable_sequence_gain(earlier, before, m, pv_after) >= 1;
+    }
     let mover = before.turn();
     let mut after = before.clone();
     after.play_unchecked(m);
     let n = earlier.len();
-    if stable {
-        // Ply j: the game's plies, then the move (ply n), then its line.
-        let mut tail = vec![(before.clone(), m, after.clone())];
-        tail.extend(line_plies(&after, pv_after));
-        let last_item = n + tail.len();
-        let first_pos = earlier.first().map_or(before, |(p, _)| p);
-        let (first, last) = stable_sequence(n + 1, last_item, has_strong_threat(first_pos), |j| {
-            let (b, mv, a) = history_ply(earlier, before, &tail, j);
-            critical_or_threat(b, mv, a)
-        });
-        let counted: Vec<(Chess, Move, Chess)> = (first..last)
-            .map(|j| {
-                let (b, mv, a) = history_ply(earlier, before, &tail, j);
-                (b.clone(), mv, a.clone())
-            })
-            .collect();
-        let gain = plies_material_gain(&counted, mover);
-        let end = counted.last().map_or(&after, |(_, _, a)| a);
-        return pawn_tension_adjusted(gain, end, mover) >= 1;
-    }
     // Game plies from `first` on count (`earlier.len()` stands for the move itself).
     let position_after = |k: usize| {
         if k + 1 == n {
@@ -362,6 +345,111 @@ pub fn reference_wins_material(
     let gain = plies_material_gain(&counted, mover);
     let last = counted.last().map_or(&after, |(_, _, a)| a);
     pawn_tension_adjusted(gain, last, mover) >= 1
+}
+
+/// The mover's material gain along the move's `wins_material_sequence`: the reference's stable
+/// sequence anchored at the move, back over the game's earlier plies (`earlier`, oldest first) while
+/// each is critical or threat and on along the move's line `pv_after` while each ply is, a gain of
+/// exactly one pawn left in pawn tension counting as nothing. Negative when the run loses material.
+fn stable_sequence_gain(
+    earlier: &[(Chess, Move)],
+    before: &Chess,
+    m: Move,
+    pv_after: &[String],
+) -> i32 {
+    let mover = before.turn();
+    let mut after = before.clone();
+    after.play_unchecked(m);
+    let n = earlier.len();
+    // Ply j: the game's plies, then the move (ply n), then its line.
+    let mut tail = vec![(before.clone(), m, after.clone())];
+    tail.extend(line_plies(&after, pv_after));
+    let last_item = n + tail.len();
+    let first_pos = earlier.first().map_or(before, |(p, _)| p);
+    let (first, last) = stable_sequence(n + 1, last_item, has_strong_threat(first_pos), |j| {
+        let (b, mv, a) = history_ply(earlier, before, &tail, j);
+        critical_or_threat(b, mv, a)
+    });
+    let counted: Vec<(Chess, Move, Chess)> = (first..last)
+        .map(|j| {
+            let (b, mv, a) = history_ply(earlier, before, &tail, j);
+            (b.clone(), mv, a.clone())
+        })
+        .collect();
+    let gain = plies_material_gain(&counted, mover);
+    let end = counted.last().map_or(&after, |(_, _, a)| a);
+    pawn_tension_adjusted(gain, end, mover)
+}
+
+/// The reference's `material_gain_in_sequence` of a move (4.10.36, `0x237ce64`): what the mover gains
+/// along the move's `wins_material_sequence` (as [`reference_wins_material`] with `stable` walks it),
+/// never below 0. Guard A of the Miss classes reads it for the best move.
+pub fn reference_material_gain_in_sequence(
+    earlier: &[(Chess, Move)],
+    before: &Chess,
+    m: Move,
+    pv_after: &[String],
+) -> i32 {
+    // On the calibration positions the reference's own code never returned a loss here (9 of 9
+    // runs that lose material read 0).
+    stable_sequence_gain(earlier, before, m, pv_after).max(0)
+}
+
+/// The reference's `material_lost` of a move (`0x237bf6c`): what the opponent gains from `before`
+/// along the move's line `line` (the move first) over `loses_material_sequence`, the stable
+/// sequence from the reply on ([`sequence_material_gain`]). 0 without a reply: for a node with no
+/// primary continuation the reference returns a value of 0 (`cbz x0, 0x237c154`, which stores 0
+/// with the value flag set), not an empty one.
+pub fn reference_material_lost(before: &Chess, line: &[String]) -> i32 {
+    if line.len() < 2 {
+        return 0;
+    }
+    sequence_material_gain(before, before.turn().other(), line, true)
+}
+
+/// The reference's LOSES_MATERIAL base event (4.10.36, `compute_base_event<Tag 262>`, `0x1fc7af4`):
+/// the move is not the best move, it loses at least 1 cp by [`reference_material_lost`] along its
+/// line, and more than the best move loses along the best line by the same count (0 when the best
+/// line has no reply, as when the best move mates). A move that ends the game has no reply and loses
+/// nothing (the reference checks `is_gameover` first). It is the first part of the reference's
+/// "loses material or gets mated", which keeps a Blunder a Blunder. Not modelled: the event is
+/// dropped when the mover gets mated and the piece won is given up into the mate.
+pub fn reference_loses_material(
+    before: &Chess,
+    played_line: &[String],
+    best_line: &[String],
+    played_is_best: bool,
+) -> bool {
+    if played_is_best {
+        return false;
+    }
+    let lost = reference_material_lost(before, played_line);
+    lost >= 1 && lost > reference_material_lost(before, best_line)
+}
+
+/// The material half of the reference's guard A for the Miss classes (`0x20d1cf0`): the move is not
+/// the best move and loses more by [`reference_material_lost`] along its line than the best move
+/// gains along its own tactical run ([`reference_material_gain_in_sequence`], the game's earlier
+/// plies `earlier` included). The other half, a move that permits a forced mate (PERMITS >
+/// FORCES_MATE), is the caller's.
+pub fn reference_drops_material(
+    earlier: &[(Chess, Move)],
+    before: &Chess,
+    played_line: &[String],
+    best_line: &[String],
+    played_is_best: bool,
+) -> bool {
+    if played_is_best {
+        return false;
+    }
+    let lost = reference_material_lost(before, played_line);
+    let gain = best_line
+        .first()
+        .and_then(|u| board::parse_uci(before, u))
+        .map_or(0, |bm| {
+            reference_material_gain_in_sequence(earlier, before, bm, &best_line[1..])
+        });
+    lost > gain
 }
 
 /// How a move gives a piece up (the reference's base tags).
@@ -2180,6 +2268,84 @@ mod tests {
         ]);
         assert!(!reference_wins_material(&earlier, &at, bxh7, &after, true));
         assert!(reference_wins_material(&earlier, &at, bxh7, &after, false));
+    }
+
+    #[test]
+    fn the_best_moves_gain_runs_back_over_the_game_and_is_never_below_zero() {
+        // Black's knight has just taken the bishop on d5; Qxd5 takes the knight.
+        let p0 = pos("4k3/8/8/3B4/8/2n5/8/3QK3 b - - 0 1");
+        let nxd5 = board::parse_uci(&p0, "c3d5").expect("legal");
+        let mut at = p0.clone();
+        at.play_unchecked(nxd5);
+        let qxd5 = board::parse_uci(&at, "d1d5").expect("legal");
+        let rest = line(&["e8e7"]);
+        // On its own Qxd5 wins the knight...
+        assert_eq!(
+            reference_material_gain_in_sequence(&[], &at, qxd5, &rest),
+            300
+        );
+        // ...but the run goes back over Nxd5, so the trade wins nothing.
+        let earlier = vec![(p0.clone(), nxd5)];
+        assert_eq!(
+            reference_material_gain_in_sequence(&earlier, &at, qxd5, &rest),
+            0
+        );
+        // A run that loses material (Nxe5 dxe5) reads 0.
+        let p = pos("rnbqkb1r/ppp2ppp/3p1n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 4");
+        let nxe5 = board::parse_uci(&p, "f3e5").expect("legal");
+        assert_eq!(
+            reference_material_gain_in_sequence(&[], &p, nxe5, &line(&["d6e5", "b1c3"])),
+            0
+        );
+    }
+
+    #[test]
+    fn the_reference_loses_material_event() {
+        let p = pos("rnbqkb1r/ppp2ppp/3p1n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 4");
+        let nxe5 = line(&["f3e5", "d6e5", "b1c3"]);
+        let quiet = line(&["b1c3", "b8c6", "f1b5"]);
+        let late = line(&["b1c3", "b8c6", "f3e5", "d6e5"]);
+        assert_eq!(reference_material_lost(&p, &nxe5), 200);
+        // Nxe5 loses two pawns where the best move loses nothing.
+        assert!(reference_loses_material(&p, &nxe5, &quiet, false));
+        // Not when the best move loses as much, nor for the best move itself.
+        assert!(!reference_loses_material(&p, &nxe5, &nxe5, false));
+        assert!(!reference_loses_material(&p, &nxe5, &quiet, true));
+        // A loss after a quiet reply comes after the tactical line ends.
+        assert!(!reference_loses_material(&p, &late, &quiet, false));
+        // Without a reply the reference counts 0: the move loses nothing...
+        assert_eq!(reference_material_lost(&p, &line(&["f3e5"])), 0);
+        assert!(!reference_loses_material(
+            &p,
+            &line(&["f3e5"]),
+            &quiet,
+            false
+        ));
+        // ...and a best line without a reply loses nothing either.
+        assert!(reference_loses_material(&p, &nxe5, &line(&["b1c3"]), false));
+    }
+
+    #[test]
+    fn guard_a_weighs_the_loss_against_the_best_moves_run() {
+        // After ...Nxd5, Ke2 walks into Nc3+ and Nxd1+, losing the queen; Qxd5 wins the knight back.
+        let at = pos("4k3/8/8/3n4/8/8/8/3QK3 w - - 0 2");
+        let ke2 = line(&["e1e2", "d5c3", "e2e3", "c3d1"]);
+        let qxd5 = line(&["d1d5", "e8e7"]);
+        assert_eq!(reference_material_lost(&at, &ke2), 900);
+        assert!(reference_drops_material(&[], &at, &ke2, &qxd5, false));
+        // A quiet king move loses nothing, which is not more than the knight Qxd5 wins.
+        let kf2 = line(&["e1f2", "e8e7"]);
+        assert!(!reference_drops_material(&[], &at, &kf2, &qxd5, false));
+        // The best move itself drops nothing.
+        assert!(!reference_drops_material(&[], &at, &ke2, &qxd5, true));
+        // Nor does a move without a reply: it loses 0.
+        assert!(!reference_drops_material(
+            &[],
+            &at,
+            &line(&["e1e2"]),
+            &qxd5,
+            false
+        ));
     }
 
     #[test]

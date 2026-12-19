@@ -13,10 +13,10 @@ use super::detectors::{
     EarlierOwnMove, LineFacts, LineMaterial, LureFacts, Sacrifice, SacrificeKind,
     captures_free_piece, captures_promotion_threat, is_only_safe_square, is_passed_pawn_push,
     is_recapture, is_safe_promotion, lands_safely, line_end, material_gate, pawn_tension_adjusted,
-    reference_decoy, reference_ignored_threat, reference_only_safe_square,
-    reference_rook_for_minors, reference_static_lure, reference_wins_material, removes_attacker,
-    sacrifice, sacrifice_in_context, see_threateners, sequence_material_gain, takes_free_piece,
-    threatens_promotion, walk_line,
+    reference_decoy, reference_drops_material, reference_ignored_threat, reference_loses_material,
+    reference_only_safe_square, reference_rook_for_minors, reference_static_lure,
+    reference_wins_material, removes_attacker, sacrifice, sacrifice_in_context, see_threateners,
+    sequence_material_gain, takes_free_piece, threatens_promotion, walk_line,
 };
 use super::great;
 use super::see;
@@ -278,10 +278,50 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
         missed: MissedChances::default(),
     };
     let grade = classification::precision(&facts, cfg);
+    // The reference's material facts, read only where they can change a label: the softening reads
+    // a Blunder grade, guard A a Mistake or Blunder grade.
+    let reference_material = cfg.ref_blunder_material || cfg.miss.ref_guard_a;
+    if reference_material && grade >= Some(Precision::Mistake) {
+        let line = reference_played_line(
+            uci,
+            input.main_line_after,
+            input.after_line.map(|l| &l.pv[..]),
+            &played_pv,
+        );
+        if cfg.miss.ref_guard_a {
+            let permits_forces_mate = !played_is_best
+                && permits_forces_mate(
+                    played_value,
+                    input.after_line.map(|l| Value::after_move(l.eval, mover)),
+                    best_value,
+                    opponent_value_before,
+                    &cfg.great_find,
+                );
+            facts.material.drops_material = permits_forces_mate
+                || reference_drops_material(
+                    input.earlier,
+                    before,
+                    &line,
+                    &best_line.pv,
+                    played_is_best,
+                );
+        }
+        if cfg.ref_blunder_material {
+            let permits = cfg.ref_blunder_permits
+                && grade == Some(Precision::Blunder)
+                && input
+                    .after_line
+                    .is_some_and(|r| coach::permits_material(after, line_input(r), m, horizon));
+            facts.material.loses_material_or_mated =
+                reference_loses_material(before, &line, &best_line.pv, played_is_best)
+                    || permits
+                    || mated;
+        }
+    }
     // Recovered "loses material or gets mated" (read only to soften a Blunder): the move loses
     // more material than the best move, or the opponent's best reply wins material at once or
     // later in its line, or the move gets mated while the best move does not.
-    if cfg.decoded_blunder_softening {
+    if cfg.decoded_blunder_softening && !cfg.ref_blunder_material {
         let permits = grade == Some(Precision::Blunder)
             && input
                 .after_line
@@ -867,6 +907,68 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
     }
 }
 
+/// The reference's PERMITS > FORCES_MATE for a move (`compute_board_event<Circumstance 4>`,
+/// `0x2036580`, on the FORCES_MATE event `compute_base_event<Tag 38>`, `0x1fc8ee8`): the opponent's
+/// best reply forces mate within `forces_mate_max_moves` more of its own moves, the opponent's value
+/// after its own previous move (`opponent_before`, the position before this move) is at most
+/// `forces_mate_max_previous_cp`, and the best move does not allow the same mate (the reference then
+/// builds no PERMITS event; it also compares the event's piece, which is not modelled). The reply is
+/// the better one for the opponent of the move's own line (`played`) and the search of the position
+/// after it (`after`), as the reference's tree holds both and follows its best child: the faster of
+/// the two mates (where both lines start with the same reply, the tree keeps one score for it, the
+/// later search's; not modelled). Values are the mover's, after the move. Fed our engine's lines,
+/// the reference's own answer on 82 sampled moves into mate agreed with this 70 times, and it never
+/// fired with the mate 6 or 7 moves away (22 moves). Six of the 12 disagreements are mates in one
+/// the game itself played, where it did not fire. Chess.com labels such moves Blunders, though:
+/// leaving them out turned 12 moves Chess.com calls Blunders into Misses on the calibration games
+/// and fixed none, so they count here.
+fn permits_forces_mate(
+    played: Value,
+    after: Option<Value>,
+    best: Value,
+    opponent_before: Value,
+    gf: &review_core::config::GreatFindConfig,
+) -> bool {
+    // Moves the opponent needs to mate, its reply included.
+    let mated_in = |v: Value| v.mate_moves().filter(|&n| n < 0).map(|n| -n);
+    let soon = |k: i32| k <= gf.forces_mate_max_moves as i32 + 1;
+    let reply_mate = std::iter::once(played)
+        .chain(after)
+        .filter_map(mated_in)
+        .min();
+    reply_mate.is_some_and(soon)
+        && opponent_before.0 <= gf.forces_mate_max_previous_cp
+        && !mated_in(best).is_some_and(soon)
+}
+
+/// The played move's line as the reference's tree holds it (`Tree::main_line` through the move): the
+/// move, then the review's main line from the position after it (each next position's own search
+/// while the game follows it). Outside a game (a sideline) that main line is the best line of the
+/// search after the move (`after_pv`), as for a game position whose best move is not the one
+/// played. Where it runs out before the move's own engine line `played_pv` while agreeing with it,
+/// or neither is known, the own line. Fed our lines, the reference's code read its material facts
+/// from this line (94 of 100 sampled moves), not from the move's own line (84 of 100).
+fn reference_played_line(
+    uci: &str,
+    main_line_after: &[String],
+    after_pv: Option<&[String]>,
+    played_pv: &[String],
+) -> Vec<String> {
+    let after = match after_pv {
+        _ if !main_line_after.is_empty() => main_line_after,
+        Some(pv) if !pv.is_empty() => pv,
+        _ => return played_pv.to_vec(),
+    };
+    let line: Vec<String> = std::iter::once(uci.to_owned())
+        .chain(after.iter().cloned())
+        .collect();
+    if played_pv.len() > line.len() && played_pv.starts_with(&line) {
+        played_pv.to_vec()
+    } else {
+        line
+    }
+}
+
 /// The opponent's replies to a move that the reference's tree holds scored: its engine lines (the
 /// reference's review reads two per position), the reply played in the game with the search after
 /// it, and the capture of a piece the move gives up by exchange (`sacrifice_acceptance`, which the
@@ -1134,4 +1236,111 @@ pub(crate) fn coach_note(
         horizon: cfg.material_horizon_plies,
         seed: ctx.seed,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{permits_forces_mate, reference_played_line};
+    use review_core::config::GreatFindConfig;
+    use review_core::{Eval, Side, Value};
+
+    fn line(moves: &[&str]) -> Vec<String> {
+        moves.iter().map(|m| (*m).to_owned()).collect()
+    }
+
+    /// The mover's value after a move that lets the opponent mate in `k` of its moves.
+    fn mated(k: u32) -> Value {
+        Value::after_move(
+            Eval::Mate {
+                winner: Side::Black,
+                moves: k,
+            },
+            Side::White,
+        )
+    }
+
+    #[test]
+    fn a_move_permits_a_forced_mate_within_five_of_the_opponents_moves() {
+        let gf = GreatFindConfig::default();
+        let even = Value(30);
+        let level = Value(0);
+        // Mate in 1 to 5 counting the reply (the reply then mates within 4 more) trips it.
+        for k in 1..=5 {
+            assert!(
+                permits_forces_mate(mated(k), None, even, level, &gf),
+                "k = {k}"
+            );
+        }
+        assert!(!permits_forces_mate(mated(6), None, even, level, &gf));
+        assert!(!permits_forces_mate(mated(7), None, even, level, &gf));
+        // No mate, no guard.
+        assert!(!permits_forces_mate(Value(-700), None, even, level, &gf));
+        // The search after the move can find the faster mate the reference's tree follows.
+        assert!(permits_forces_mate(
+            mated(7),
+            Some(mated(5)),
+            even,
+            level,
+            &gf
+        ));
+        assert!(permits_forces_mate(
+            Value(-900),
+            Some(mated(3)),
+            even,
+            level,
+            &gf
+        ));
+        // Not when the opponent was already crushing before the move...
+        assert!(!permits_forces_mate(mated(3), None, even, Value(1500), &gf));
+        assert!(permits_forces_mate(mated(3), None, even, Value(1499), &gf));
+        // ...nor when the best move lets it mate soon too.
+        assert!(!permits_forces_mate(mated(3), None, mated(4), level, &gf));
+        assert!(!permits_forces_mate(mated(3), None, mated(1), level, &gf));
+        assert!(permits_forces_mate(mated(3), None, mated(9), level, &gf));
+    }
+
+    #[test]
+    fn the_reference_reads_the_main_line_through_the_move() {
+        let after = line(&["c7c5", "b1c3"]);
+        // The next positions' own searches decide the line after the move...
+        assert_eq!(
+            reference_played_line(
+                "e2e4",
+                &line(&["e7e5", "g1f3"]),
+                Some(&after),
+                &line(&["e2e4", "c7c5", "g1f3"])
+            ),
+            line(&["e2e4", "e7e5", "g1f3"])
+        );
+        // ...until they run out where the move's own line goes on the same way.
+        assert_eq!(
+            reference_played_line(
+                "e2e4",
+                &line(&["e7e5"]),
+                Some(&after),
+                &line(&["e2e4", "e7e5", "g1f3"])
+            ),
+            line(&["e2e4", "e7e5", "g1f3"])
+        );
+        // A shorter own line that leaves the main line does not take over.
+        assert_eq!(
+            reference_played_line(
+                "e2e4",
+                &line(&["e7e5"]),
+                Some(&after),
+                &line(&["e2e4", "c7c5", "g1f3"])
+            ),
+            line(&["e2e4", "e7e5"])
+        );
+        // Outside a game the main line after the move is the best line of the search after it...
+        assert_eq!(
+            reference_played_line("e2e4", &[], Some(&after), &line(&["e2e4", "e7e5"])),
+            line(&["e2e4", "c7c5", "b1c3"])
+        );
+        // ...and without that search, the own line.
+        assert_eq!(
+            reference_played_line("e2e4", &[], None, &line(&["e2e4", "e7e5"])),
+            line(&["e2e4", "e7e5"])
+        );
+    }
 }

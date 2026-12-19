@@ -39,6 +39,27 @@ blunder_material_threshold_cp: number,
  */
 decoded_blunder_softening: boolean, 
 /**
+ * The Blunder softening reads the reference's `is_losing_material_or_getting_mated` (4.10.36,
+ * `0x2386824`) as decoded: its LOSES_MATERIAL event (`0x1fc7af4`: not the best move, the move
+ * loses at least 1 cp by the reference's `material_lost` and more than the best move loses by
+ * the same count), or the move gets mated while the best move does not. `material_lost` counts
+ * what the opponent gains over the move, its reply, and on while each ply stays critical or
+ * threat (a single pawn left in pawn tension counting as nothing), along the review's main line
+ * for the move: the move, then each next position's own search while the game follows it, as
+ * the reference's tree holds it (0 without a reply). Overrides `decoded_blunder_softening`.
+ * Calibration (2,171 games, alone): Blunder precision / recall 0.795 / 0.779 -> 0.893 / 0.786,
+ * 460 labels better and 132 worse, better on all four splits. Off: that rule.
+ */
+ref_blunder_material: boolean, 
+/**
+ * With `ref_blunder_material`, the fact also holds when the opponent's best reply wins material
+ * at once or later in its line (PERMITS > WINS_MATERIAL or LEADS_TO, the reference's other
+ * half of the fact), read by our coach's events. Off by default: the coach finds these far more
+ * often than the reference does (calibration: 334 labels worse, 91 better; in the emulator the
+ * reference's PERMITS half decides the fact on about 3 of 130 sampled moves). Off: not read.
+ */
+ref_blunder_permits: boolean, 
+/**
  * Material lost (cp) that turns Excellent/Good/Inaccuracy into Mistake when
  * losing. Recovered: 200.
  */
