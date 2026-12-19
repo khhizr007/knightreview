@@ -227,15 +227,24 @@ pub fn judge_sideline(
             .checked_sub(3)
             .and_then(game_ply)
             .map(|p| Value::after_move(p.eval_after, mover.opponent())),
-        own_great_tag: i
-            .checked_sub(2)
-            .and_then(game_ply)
-            .is_some_and(|p| p.classification == Some(Classification::GreatFind)),
-        // Not kept in the review: only the wins-material key moment and the ignored-threat
+        own_great_tag: i.checked_sub(2).and_then(game_ply).is_some_and(|p| {
+            p.great_tag
+                .unwrap_or(p.classification == Some(Classification::GreatFind))
+        }),
+        // Not kept in the review: only the old wins-material key moment and the ignored-threat
         // sacrifice read these.
         own_wins_material: false,
         own_ignored_threat: None,
     };
+    // The reference's WINS_MATERIAL event on each earlier game move, as the review found it; the
+    // sideline's own earlier moves are not known here.
+    let wins_material_events: Vec<bool> = (0..i)
+        .map(|k| {
+            game_ply(k)
+                .and_then(|p| p.wins_material_event)
+                .unwrap_or(false)
+        })
+        .collect();
 
     // The threat searches the browser made, where they are of the positions the coach expects.
     let threat_depth_on = cfg.coach.threat_search_depth > 0;
@@ -292,6 +301,7 @@ pub fn judge_sideline(
         rating: review.rating_used,
         highest_elo,
         own_history: &[],
+        wins_material_events: &wins_material_events,
     };
     let judged = judge_move(&input, cfg);
 

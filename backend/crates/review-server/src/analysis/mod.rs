@@ -4,6 +4,7 @@ mod book_search;
 pub mod detectors;
 pub mod explain;
 mod facts;
+pub mod great;
 pub mod model;
 pub mod see;
 pub mod sideline;
@@ -625,6 +626,8 @@ fn build_review(
     let mut opponent_previous_ep_lost: Option<f64> = None;
     // Per move, what the same side's next move reads.
     let mut carried: Vec<CarriedFacts> = Vec::with_capacity(game.moves.len());
+    // Per move, the reference's WINS_MATERIAL event (later moves of its sequence read it).
+    let mut wins_events: Vec<bool> = Vec::with_capacity(game.moves.len());
 
     for (i, parsed) in game.moves.iter().enumerate() {
         let before = &game.positions[i];
@@ -708,6 +711,7 @@ fn build_review(
             rating,
             highest_elo,
             own_history: &own_history,
+            wins_material_events: &wins_events,
         };
         let judged = facts::judge_move(&input, cfg);
         carried.push(CarriedFacts {
@@ -729,6 +733,7 @@ fn build_review(
             },
             cfg,
         );
+        wins_events.push(judged.wins_material_event);
         let facts::MoveJudgement {
             mover,
             played_is_best,
@@ -851,6 +856,8 @@ fn build_review(
             coach,
             pgn_comment: parsed.comment.clone(),
             clock_ms: parsed.clock_ms,
+            great_tag: Some(carried[i].great_tag),
+            wins_material_event: Some(wins_events[i]),
         };
         outcomes.push(MoveOutcome {
             scored: ScoredMove {

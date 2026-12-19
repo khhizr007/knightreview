@@ -48,4 +48,68 @@ easy_search_depth: number,
  * pawn whose only legal move that cannot be won back by exchange is the move.
  * Recovered: on.
  */
-ref_only_safe_square: boolean, };
+ref_only_safe_square: boolean, 
+/**
+ * "Easy to find" (high-rated games), the free-piece key moment (lower-rated games) and the
+ * wins-material key moment's exclusion read the reference's free-piece events
+ * (`is_free_piece`): the move takes a piece the opponent cannot win back on even terms
+ * (`captures_free_piece`) or a defended piece worth more than the capturer
+ * (`captures_quasi_free_piece`), and the capture is what the move's tactical sequence wins
+ * (`is_significant_capture`) or takes the piece the opponent just left on an unsafe square
+ * (`captures_hung_piece`). Off: any capture of a piece the opponent cannot win back by
+ * exchange, other than a recapture. Recovered: on. Alone, on the calibration games, it cuts
+ * the Great mismatches from 1,689 to 1,469 (tuning games) and from 692 to 586 (holdout).
+ */
+ref_free_piece: boolean, 
+/**
+ * The key moment's recapture exclusion is the reference's `is_recapture`: an earlier capture on
+ * the same square in the move's run of captures, checks, check evasions and promotions. Off:
+ * the opponent's previous move captured on the square. Recovered: on. Alone it removes 2 wrong
+ * Greats (tuning games); the holdout games do not change.
+ */
+ref_recapture: boolean, 
+/**
+ * The obvious recapture ("easy to find" in high-rated games; no CRITICAL tag) is the
+ * reference's `OBVIOUS_RECAPTURE`: the best move takes on the square the opponent's previous
+ * move captured on and lands on a safe square (`IMMEDIATE_RECAPTURE`, `is_safe`). Off: a
+ * best-move recapture. Recovered: on. Alone: mismatches 1,689 to 1,684 (tuning) and 692 to
+ * 690 (holdout).
+ */
+ref_obvious_recapture: boolean, 
+/**
+ * The high-rated exclusions read the reference's `EQUAL_TRADE_SEQUENCE` (the move captures,
+ * the main line's next move captures, and the move's tactical sequence nets nothing): a simple
+ * recapture answers a capture that was such a trade, and taking the piece that threatened the
+ * moving piece (`removes_attacker_to_self`) is excluded when the move is such a trade. Off: a
+ * recapture after any capture, and taking an attacker when the engine line nets less than a
+ * pawn. Recovered: on. Alone: mismatches 1,689 to 1,600 (tuning) and 692 to 658 (holdout).
+ */
+ref_equal_trade: boolean, 
+/**
+ * The wins-material key moment follows the reference's `WINS_MATERIAL` event: the move's
+ * tactical sequence (`wins_material_sequence`) gains more than `wins_material_min_gain_cp`
+ * (`material_gain_in_sequence`), the piece it wins was on the board before the move, and no
+ * earlier move of the mover in that sequence had the event
+ * (`is_any_previous_move_in_sequence_wins_material`). Off: the move's engine line gains more
+ * than `wins_material_min_gain_cp`, unless the mover's previous move's line did. Recovered: on.
+ * Alone: mismatches 1,689 to 1,590 (tuning) and 692 to 675 (holdout).
+ */
+ref_wins_material: boolean, 
+/**
+ * The candidate's test of the mover's previous Great tag reads that tag without its own such
+ * test (the reference's `is_great_find_candidate_core` on the grandparent). Off: the previous
+ * move's full candidate test. Recovered: on. Alone: mismatches 1,689 to 1,675 (tuning) and
+ * 692 to 690 (holdout).
+ */
+ref_tag_core: boolean, 
+/**
+ * Great's win-chance tests (the key moment's 47% and its "not already completely winning",
+ * the forces-mate and the winning and comeback buckets, the critical position) read the
+ * reference's own rating, `elo_rating_for_expected_points`: the higher Elo, between 1000 and
+ * 2500. Off: the rating of the expected-points curve (`rating_offset`, `rating_min`,
+ * `rating_max`), as the grades. Recovered (the library's code), off by default: the
+ * reference's server feeds the library higher ratings than the games' Elo (its grades fit the
+ * curve's rating better), and on the calibration games this costs 232 Great mismatches on the
+ * tuning games and 96 on the holdout games.
+ */
+ref_rating: boolean, };
