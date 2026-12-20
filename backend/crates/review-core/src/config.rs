@@ -32,6 +32,23 @@ pub struct ReviewConfig {
     /// Off by default: on our engine lines it changes about 20 of 42,000 labels, about as many
     /// wrongly as rightly (calibration). Off: the fallback threshold above, or getting mated.
     pub decoded_blunder_softening: bool,
+    /// The Blunder softening reads the reference's `is_losing_material_or_getting_mated` (4.10.36,
+    /// `0x2386824`) as decoded: its LOSES_MATERIAL event (`0x1fc7af4`: not the best move, the move
+    /// loses at least 1 cp by the reference's `material_lost` and more than the best move loses by
+    /// the same count), or the move gets mated while the best move does not. `material_lost` counts
+    /// what the opponent gains over the move, its reply, and on while each ply stays critical or
+    /// threat (a single pawn left in pawn tension counting as nothing), along the review's main line
+    /// for the move: the move, then each next position's own search while the game follows it, as
+    /// the reference's tree holds it (0 without a reply). Overrides `decoded_blunder_softening`.
+    /// Calibration (2,171 games, alone): Blunder precision / recall 0.795 / 0.779 -> 0.893 / 0.786,
+    /// 460 labels better and 132 worse, better on all four splits. Off: that rule.
+    pub ref_blunder_material: bool,
+    /// With `ref_blunder_material`, the fact also holds when the opponent's best reply wins material
+    /// at once or later in its line (PERMITS > WINS_MATERIAL or LEADS_TO, the reference's other
+    /// half of the fact), read by our coach's events. Off by default: the coach finds these far more
+    /// often than the reference does (calibration: 334 labels worse, 91 better; in the emulator the
+    /// reference's PERMITS half decides the fact on about 3 of 130 sampled moves). Off: not read.
+    pub ref_blunder_permits: bool,
     /// Material lost (cp) that turns Excellent/Good/Inaccuracy into Mistake when
     /// losing. Recovered: 200.
     pub forgiving_material_lost_cp: i32,
@@ -391,6 +408,21 @@ pub struct MissConfig {
     /// Guard "drops material": a loss or gain of exactly one pawn that leaves the gainer's pawn
     /// en prise to an enemy pawn (pawn tension) counts as nothing.
     pub decoded_pawn_tension: bool,
+    /// Guard A as the reference decides it (4.10.36, `0x20d1cf0`): the move lets the opponent force
+    /// mate (PERMITS > FORCES_MATE: the opponent's best reply mates within `great_find.
+    /// forces_mate_max_moves` more of its moves, the opponent's value after its own previous move
+    /// is at most `great_find.forces_mate_max_previous_cp`, as the reference's FORCES_MATE event
+    /// `0x1fc8ee8` asks, and the best move does not allow the same), or it loses more by the
+    /// reference's `material_lost` (as for `ref_blunder_material`, along the review's main line for
+    /// the move) than the best move's tactical run wins (`material_gain_in_sequence`: the stable
+    /// sequence anchored at the best move, back over the game's earlier critical plies and on along
+    /// its line, never below 0). A move into a mate that does not trip it can then be a Miss, and
+    /// every move can be a missed brilliant, which only guard B blocks. Calibration (2,171 games,
+    /// alone): Miss precision / recall 0.819 / 0.681 -> 0.839 / 0.720, Blunder 0.795 / 0.779 ->
+    /// 0.828 / 0.785, 388 labels better and 106 worse, better on all four splits. Off: the line
+    /// walk of `material_horizon_plies` loses at least a pawn more than the best line gains, and a
+    /// move into a forced mate is never a Miss.
+    pub ref_guard_a: bool,
 }
 
 /// Engine work done for the move coach only (it never changes a classification).
@@ -422,6 +454,8 @@ impl Default for ReviewConfig {
             rating_offset: 200,
             blunder_material_threshold_cp: 100,
             decoded_blunder_softening: false,
+            ref_blunder_material: true,
+            ref_blunder_permits: false,
             forgiving_material_lost_cp: 200,
             compare_material_lost: true,
             allow_tricky: false,
@@ -539,6 +573,7 @@ impl Default for MissConfig {
             decoded_free_piece: true,
             decoded_opportunity: true,
             decoded_pawn_tension: true,
+            ref_guard_a: true,
         }
     }
 }
