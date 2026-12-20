@@ -159,7 +159,7 @@ pub fn critical_or_threat(before: &Chess, m: Move, after: &Chess) -> bool {
 
 /// The plies of `pv` from `start`, as (position before, move, position after), up to the first move
 /// that does not parse.
-fn line_plies(start: &Chess, pv: &[String]) -> Vec<(Chess, Move, Chess)> {
+pub(crate) fn line_plies(start: &Chess, pv: &[String]) -> Vec<(Chess, Move, Chess)> {
     let mut pos = start.clone();
     let mut out = Vec::new();
     for text in pv {
@@ -217,7 +217,7 @@ fn plies_material_gain<'a>(
 /// the anchor while the current item is critical or threat, and on from it while the current item
 /// is, so it ends at the first quiet item on each side (or the line's ends). Returns its first and
 /// last item: the plies it counts are `first..last` (the moves into items `first + 1..=last`).
-fn stable_sequence(
+pub(crate) fn stable_sequence(
     anchor: usize,
     last_item: usize,
     first_critical: bool,
@@ -243,7 +243,7 @@ fn stable_sequence(
 
 /// A piece of either side (not a king) stands strongly threatened (SEE ≥ 200) in `pos`: the
 /// threat half of `is_critical_or_threat`, for a line's first position.
-fn has_strong_threat(pos: &Chess) -> bool {
+pub(crate) fn has_strong_threat(pos: &Chess) -> bool {
     let b = pos.board();
     (b.occupied() & !b.kings()).into_iter().any(|sq| {
         b.color_at(sq)
@@ -815,7 +815,7 @@ pub struct EarlierOwnMove {
 
 /// The reference's SEE thresholds: a capture that wins at least this much
 /// SEE-threatens the piece, and at least [`STRONG_THREAT_CP`] strongly threatens it.
-const THREAT_CP: i32 = 100;
+pub(crate) const THREAT_CP: i32 = 100;
 pub(crate) const STRONG_THREAT_CP: i32 = 200;
 
 /// The square of the piece the move moved (the rook when castling).
@@ -1351,7 +1351,7 @@ fn capture_see(board: &shakmaty::Board, from: Square, sq: Square) -> i32 {
 
 /// SEE-threateners of `sq`: pieces of the other side whose own capture on `sq` wins at least
 /// [`THREAT_CP`].
-fn see_threateners(board: &shakmaty::Board, sq: Square) -> shakmaty::Bitboard {
+pub(crate) fn see_threateners(board: &shakmaty::Board, sq: Square) -> shakmaty::Bitboard {
     let Some(target) = board.piece_at(sq) else {
         return shakmaty::Bitboard::EMPTY;
     };
@@ -1904,7 +1904,7 @@ fn trapped_theme_holds(
 
 /// Ply `j` of the game's plies `earlier` (oldest first, ending at `pos`) followed by the line
 /// `plies` from `pos`, as (position before, move, position after).
-fn history_ply<'a>(
+pub(crate) fn history_ply<'a>(
     earlier: &'a [(Chess, Move)],
     pos: &'a Chess,
     plies: &'a [(Chess, Move, Chess)],

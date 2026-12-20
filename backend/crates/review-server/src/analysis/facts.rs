@@ -15,9 +15,10 @@ use super::detectors::{
     is_recapture, is_safe_promotion, lands_safely, line_end, material_gate, pawn_tension_adjusted,
     reference_decoy, reference_ignored_threat, reference_only_safe_square,
     reference_rook_for_minors, reference_static_lure, reference_wins_material, removes_attacker,
-    sacrifice, sacrifice_in_context, sequence_material_gain, takes_free_piece, threatens_promotion,
-    walk_line,
+    sacrifice, sacrifice_in_context, see_threateners, sequence_material_gain, takes_free_piece,
+    threatens_promotion, walk_line,
 };
+use super::great;
 use super::see;
 use super::{eval_after_first_move, line_input};
 use crate::board::{self, side};
@@ -76,6 +77,9 @@ pub(crate) struct MoveInput<'a> {
     pub highest_elo: u32,
     /// The same side's earlier moves, nearest first (`ignored_threats`' walk-back).
     pub own_history: &'a [EarlierOwnMove],
+    /// Per game ply before this one, whether the reference's `WINS_MATERIAL` event fired on it
+    /// (`great::GreatFacts::wins_material`, on its own primary line); empty where unknown.
+    pub wins_material_events: &'a [bool],
 }
 
 /// What the two moves before this one did: Great's key moments answer the opponent's error, and its
@@ -143,6 +147,9 @@ pub(crate) struct MoveJudgement {
     /// material: the next move by the same side reads both.
     pub great_tag: bool,
     pub line_wins_material: bool,
+    /// The reference's `WINS_MATERIAL` event on the move (computed only while one of the
+    /// `great_find.ref_*` tests is on): later moves of the same sequence read it.
+    pub wins_material_event: bool,
     pub recapture: bool,
     pub mover_completely_winning_before: bool,
     pub facts: MoveFacts,
@@ -322,21 +329,25 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
     let played_mate = played_value.mate_moves();
     // The position is critical (base tag 210, shared by Brilliant and Great): the best move keeps a
     // playable position and the second line loses at least a tenth of a point without staying
-    // clearly better.
-    let position_critical = is_best
-        && lines.get(1).is_some_and(|alt| {
-            let alt_value = Value::after_move(eval_after_first_move(alt, mover), mover);
-            let alt_ep = node_expected_points(alt_value, false, rating);
-            // Interposing a piece that is lost there does not count as an alternative.
-            let unsafe_block = before.is_check()
-                && board::parse_uci(before, &alt.pv[0]).is_some_and(|a| {
-                    a.role() != Role::King && !a.is_capture() && !lands_safely(before, a)
-                });
-            !unsafe_block
-                && ep_best >= gf.critical_min_best_ep
-                && alt_ep < gf.critical_max_alternative_ep
-                && ep_best - alt_ep >= gf.critical_min_alternative_loss
-        });
+    // clearly better, in win chances at rating `r`.
+    let critical_at = |r: i32| {
+        let ep_best = node_expected_points(best_value, best_is_draw, r);
+        is_best
+            && lines.get(1).is_some_and(|alt| {
+                let alt_value = Value::after_move(eval_after_first_move(alt, mover), mover);
+                let alt_ep = node_expected_points(alt_value, false, r);
+                // Interposing a piece that is lost there does not count as an alternative.
+                let unsafe_block = before.is_check()
+                    && board::parse_uci(before, &alt.pv[0]).is_some_and(|a| {
+                        a.role() != Role::King && !a.is_capture() && !lands_safely(before, a)
+                    });
+                !unsafe_block
+                    && ep_best >= gf.critical_min_best_ep
+                    && alt_ep < gf.critical_max_alternative_ep
+                    && ep_best - alt_ep >= gf.critical_min_alternative_loss
+            })
+    };
+    let position_critical = critical_at(rating);
 
     let bc = &cfg.brilliant;
     let best_forces_mate = best_value.mate_moves().is_some_and(|n| n >= 0);
@@ -598,11 +609,40 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
         .get(1)
         .and_then(|reply| board::parse_uci(after, reply))
         .is_some_and(|r| r.is_capture());
-    // The reference also asks the recapturing piece to be safe (`is_safe`), but its notion of
-    // safety is not our exchange test: on the calibration games no best-move recapture was Great
-    // whether our test called the square safe or not.
-    let obvious_recapture = is_best && recapture;
-    let free_piece = !recapture && captures_free_piece(before, m, 100);
+    // The reference's own tests (`great.rs`, `great_find.ref_*`), read on the review's primary line
+    // through the move: the game's plies, the move, then the main line after it (the move's engine
+    // line where there is none).
+    let reference = gf.ref_free_piece
+        || gf.ref_recapture
+        || gf.ref_obvious_recapture
+        || gf.ref_equal_trade
+        || gf.ref_wins_material;
+    let line_after: &[String] = if input.main_line_after.is_empty() {
+        played_pv.get(1..).unwrap_or(&[])
+    } else {
+        input.main_line_after
+    };
+    let rf = if reference {
+        let line = great::PrimaryLine::new(input.earlier, before, m, line_after);
+        let parent = input.earlier.last().map(|(p, mv)| (p, *mv));
+        great::great_facts(&line, parent)
+    } else {
+        great::GreatFacts::default()
+    };
+    // An obvious recapture: the best move takes back where the opponent just captured. The
+    // reference (`OBVIOUS_RECAPTURE`) also asks the recapturing piece to land on one of its safe
+    // squares.
+    let obvious_recapture = is_best
+        && if gf.ref_obvious_recapture {
+            rf.safe_immediate_recapture
+        } else {
+            recapture
+        };
+    let free_piece = if gf.ref_free_piece {
+        rf.free_piece
+    } else {
+        !recapture && captures_free_piece(before, m, 100)
+    };
     let only_safe_square = if gf.ref_only_safe_square {
         reference_only_safe_square(before, m)
     } else {
@@ -615,54 +655,119 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
             || input.shallow_best == Some(uci));
     // Exclusions for high-rated games only: taking back after an even trade, mating, and taking
     // the attacker in an even exchange.
-    let simple_recapture = m.is_capture()
-        && input.previous.is_some_and(|p| {
-            p.capture().is_some_and(|theirs| {
-                m.capture()
-                    .is_some_and(|ours| see::value(theirs) <= see::value(ours))
-            })
-        })
-        && lands_safely(before, m)
-        && !reply_captures;
-    let even_trade = reply_captures && played_walk.net().abs() < 100;
-    let high_rated_excluded =
-        simple_recapture || after.is_checkmate() || (removes_attacker(before, m) && even_trade);
-    let candidate = good_grade
-        && !easy_to_find
-        && !(high_rated && high_rated_excluded)
-        && !(prev.own_great_tag && (m.is_capture() || is_passed_pawn_push(before, m)));
+    let theirs_not_worth_more = input
+        .previous
+        .and_then(|p| p.capture())
+        .zip(m.capture())
+        .is_some_and(|(theirs, ours)| see::value(theirs) <= see::value(ours));
+    let (simple_recapture, takes_attacker_in_trade) = if gf.ref_equal_trade {
+        // The opponent's capture was an even trade on its own line, the main line from the
+        // position after it; the move then lands where it is not SEE-threatened and the main line
+        // does not take back.
+        let parent_trade = input.earlier.split_last().is_some_and(|((pb, pm), rest)| {
+            let parent_after: &[String] = if input.main_line.is_empty() {
+                &best_line.pv
+            } else {
+                input.main_line
+            };
+            great::equal_trade_sequence(&great::PrimaryLine::new(rest, pb, *pm, parent_after))
+        });
+        let main_reply_captures = line_after
+            .first()
+            .and_then(|r| board::parse_uci(after, r))
+            .is_some_and(|r| r.is_capture());
+        (
+            m.is_capture()
+                && parent_trade
+                && theirs_not_worth_more
+                && see_threateners(after.board(), m.to()).is_empty()
+                && !main_reply_captures,
+            rf.removes_attacker && rf.equal_trade,
+        )
+    } else {
+        let even_trade = reply_captures && played_walk.net().abs() < 100;
+        (
+            m.is_capture() && theirs_not_worth_more && lands_safely(before, m) && !reply_captures,
+            removes_attacker(before, m) && even_trade,
+        )
+    };
+    let high_rated_excluded = simple_recapture || after.is_checkmate() || takes_attacker_in_trade;
+    // The candidate test without the mover's previous Great tag (`is_great_find_candidate_core`).
+    let core = good_grade && !easy_to_find && !(high_rated && high_rated_excluded);
+    let candidate =
+        core && !(prev.own_great_tag && (m.is_capture() || is_passed_pawn_push(before, m)));
 
     // Key moments answer the opponent's error, from a position the mover was not already winning
     // completely after their own previous move.
+    let key_moment_recapture = if gf.ref_recapture {
+        rf.recapture
+    } else {
+        recapture
+    };
+    // Great's win-chance tests read the reference's own rating with `ref_rating`
+    // (`elo_rating_for_expected_points`: the higher Elo, between 1000 and 2500).
+    let great_rating = if gf.ref_rating {
+        i32::try_from(input.highest_elo)
+            .unwrap_or(i32::MAX)
+            .clamp(1000, 2500)
+    } else {
+        rating
+    };
+    let goc = |v: Value| expected_outcome(v, great_rating, cfg);
+    let great_ep_played = node_expected_points(played_value, played_is_draw, great_rating);
     let key_moment = input.has_previous_move
         && prev.opponent_erred
-        && ep_played >= gf.key_moment_min_ep
+        && great_ep_played >= gf.key_moment_min_ep
         && !prev
             .own_value
-            .is_some_and(|v| oc(v) == ExpectedOutcome::CompletelyWinning)
-        && !recapture;
+            .is_some_and(|v| goc(v) == ExpectedOutcome::CompletelyWinning)
+        && !key_moment_recapture;
     let forces_mate = played_mate
         .is_some_and(|n| (0..=gf.forces_mate_max_moves as i32).contains(&n))
-        && oc(played_value) >= ExpectedOutcome::Winning
+        && goc(played_value) >= ExpectedOutcome::Winning
         && prev
             .own_value
             .is_some_and(|v| v.0 <= gf.forces_mate_max_previous_cp);
     let line_wins_material = played_walk.net() > gf.wins_material_min_gain_cp;
-    let wins_material = !free_piece && line_wins_material && !prev.own_wins_material;
+    let wins_material = if gf.ref_wins_material {
+        // An earlier move of the mover inside the same sequence already had the event.
+        let n = input.earlier.len();
+        let won_before = (rf.sequence_first_ply.saturating_sub(1)..n)
+            .filter(|k| (n - k).is_multiple_of(2))
+            .any(|k| input.wins_material_events.get(k) == Some(&true));
+        rf.wins_material
+            && !won_before
+            && !free_piece
+            && rf.sequence_gain > gf.wins_material_min_gain_cp
+    } else {
+        !free_piece && line_wins_material && !prev.own_wins_material
+    };
     let key_tag = key_moment && (forces_mate || wins_material || (!high_rated && free_piece));
     // The only good move, unless it is an obvious recapture.
-    let critical = position_critical && !obvious_recapture;
+    let great_critical = if gf.ref_rating {
+        critical_at(great_rating)
+    } else {
+        position_critical
+    };
+    let critical = great_critical && !obvious_recapture;
     // The outcome changed since before the mover's own previous move: from the opponent's equal or
     // better to the mover's winning, or from the opponent's winning back to the mover's equal.
-    let earlier = prev.opponent_earlier_value.map(oc);
-    let now = oc(played_value);
+    let earlier = prev.opponent_earlier_value.map(goc);
+    let now = goc(played_value);
     let winning =
         earlier.is_some_and(|b| b >= ExpectedOutcome::Equal) && now >= ExpectedOutcome::Winning;
     let comeback = earlier.is_some_and(|b| b >= ExpectedOutcome::Winning)
         && now >= ExpectedOutcome::Equal
         && now < ExpectedOutcome::Winning;
-    let great_tag = candidate && (key_tag || critical || winning || comeback);
-    facts.events.great_find = gf.enabled && !facts.events.brilliant && great_tag;
+    let tags = key_tag || critical || winning || comeback;
+    let great_find = candidate && tags;
+    facts.events.great_find = gf.enabled && !facts.events.brilliant && great_find;
+    // The tag the mover's next move reads.
+    let great_tag = if gf.ref_tag_core {
+        core && tags
+    } else {
+        great_find
+    };
 
     // What the best line would have achieved (used only for Mistake/Blunder).
     let after_opponent_error = cfg.miss.tactic_min_opponent_ep_lost <= 0.0
@@ -754,6 +859,7 @@ pub(crate) fn judge_move(input: &MoveInput<'_>, cfg: &ReviewConfig) -> MoveJudge
         good_grade,
         great_tag,
         line_wins_material,
+        wins_material_event: rf.wins_material,
         recapture,
         mover_completely_winning_before,
         facts,

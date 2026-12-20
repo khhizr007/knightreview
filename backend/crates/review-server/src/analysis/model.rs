@@ -121,6 +121,17 @@ pub struct PlyReview {
     pub pgn_comment: Option<String>,
     /// The mover's clock after this move (milliseconds), from the PGN's `[%clk]`.
     pub clock_ms: Option<u32>,
+    /// The move's Great tag as the same side's next capture or passed-pawn push reads it (the
+    /// candidate test and a Great tag, before Book or Brilliant take precedence), for sidelines
+    /// judged from the review. None in reviews stored before it was kept.
+    #[serde(default)]
+    #[ts(skip)]
+    pub great_tag: Option<bool>,
+    /// The reference's `WINS_MATERIAL` event on the move, which later moves of the same tactical
+    /// sequence read, for sidelines judged from the review. None in reviews stored before it.
+    #[serde(default)]
+    #[ts(skip)]
+    pub wins_material_event: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
