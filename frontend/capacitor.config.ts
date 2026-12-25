@@ -3,7 +3,7 @@ import type { CapacitorConfig } from "@capacitor/cli";
 // The Android app wraps the app build (`npm run build:app`, into dist-app): the phone interface,
 // talking to the public KnightReview server.
 const config: CapacitorConfig = {
-  appId: "online.knightreview.app",
+  appId: "com.devianlabs.knightreview",
   appName: "KnightReview",
   webDir: "dist-app",
   backgroundColor: "#302e2b",

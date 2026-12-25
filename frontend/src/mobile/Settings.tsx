@@ -155,11 +155,13 @@ export function Settings({ onProfileChange }: { onProfileChange: () => void }) {
         <h2 className="m-section">About</h2>
         <div className="m-card m-about">
           <p>
-            KnightReview is free and open source. Your usernames and finished reviews stay on this phone. A game is sent to the
-            KnightReview server to be reviewed, and the server deletes its copy after a day. To grade a move you try in an older
-            review, the app sends that review along; nothing is kept.
+            KnightReview is free and open source. We check usernames with your selected chess site.
+            Reviews use our server, which normally keeps a copy for one day. Older reviews may be sent again when you explore moves.
           </p>
           <p>Not affiliated with Chess.com or Lichess.</p>
+          <button type="button" className="m-btn m-btn--quiet" onClick={() => nav.push({ name: "privacy" })}>
+            Privacy policy
+          </button>
           <a className="m-btn m-btn--quiet m-btn--icon-end" href="https://github.com/khhizr007/knightreview" target="_blank" rel="noopener noreferrer">
             Source code
             {MIcons.external}

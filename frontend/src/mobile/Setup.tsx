@@ -114,7 +114,7 @@ export function Setup({ initial, onDone }: { initial?: Profile | null; onDone?: 
         <h2 id="where" className="m-setup__q">
           Where do you play?
         </h2>
-        <p className="m-setup__hint">Pick one or both. Your games load from your public profile.</p>
+        <p className="m-setup__hint">As you type, we check the username on the selected site to find public games. No password needed.</p>
         {SITES.map((site) => (
           <div key={site} className={`m-site ${picked[site] ? "is-picked" : ""}`}>
             <button
@@ -152,7 +152,11 @@ export function Setup({ initial, onDone }: { initial?: Profile | null; onDone?: 
         <button type="button" className="m-btn m-btn--primary m-btn--block" disabled={!ready} onClick={finish}>
           {initial ? "Save" : "Show my games"}
         </button>
-        <p className="m-setup__legal">Not affiliated with Chess.com or Lichess. Your usernames stay on this phone.</p>
+        <p className="m-setup__legal">
+          Reviewing a game sends its moves and player details to KnightReview.
+          <button type="button" className="m-privacy-link" onClick={() => nav.push({ name: "privacy" })}>Privacy policy</button>
+          Independent of Chess.com and Lichess.
+        </p>
       </div>
     </div>
   );
