@@ -36,7 +36,13 @@ export function EvalStrip({ whiteExpectedPoints, evaluation }: { whiteExpectedPo
  * Every move of the game in one scrolling row, the current one centred. Notable moves carry their
  * class icon, as in the desktop move list; tap a move to go to it.
  */
-export function MoveRibbon({ plies, ply, onSelect, result }: { plies: PlyReview[]; ply: number; onSelect: (ply: number) => void; result: string | null }) {
+export function MoveRibbon({ plies, ply, onSelect, result, fast }: {
+  plies: PlyReview[];
+  ply: number;
+  onSelect: (ply: number) => void;
+  result: string | null;
+  fast: boolean;
+}) {
   const row = useRef<HTMLDivElement>(null);
   const lastBook = lastBookPly(plies);
   useEffect(() => {
@@ -46,8 +52,8 @@ export function MoveRibbon({ plies, ply, onSelect, result }: { plies: PlyReview[
     // Centre the current move without scrolling the page.
     const left = cur.offsetLeft - (el.clientWidth - cur.offsetWidth) / 2;
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    el.scrollTo({ left, behavior: reduce ? "auto" : "smooth" });
-  }, [ply]);
+    el.scrollTo({ left, behavior: reduce || fast ? "auto" : "smooth" });
+  }, [ply, fast]);
   return (
     <div className="m-ribbon" ref={row} aria-label="Moves">
       <button type="button" className="m-move m-move--start" aria-current={ply === 0} onClick={() => onSelect(0)}>

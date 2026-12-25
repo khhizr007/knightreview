@@ -9,6 +9,7 @@ import type { MoveTarget, PromotionPiece } from "../lib/chess";
 import { CLASSIFICATIONS } from "../lib/format";
 import { ClassificationIcon, EndMarkIcon, type EndMark } from "./ClassificationIcon";
 import { Piece } from "./pieces";
+import { glideMs } from "../lib/boardMotion";
 import { installBoardPieces } from "../lib/boardPieces";
 
 installBoardPieces();
@@ -52,6 +53,7 @@ export interface BoardPromotion {
 }
 
 interface Props {
+  motion?: "mobile" | "fast";
   fen: string;
   flipped: boolean;
   arrows: Arrow[];
@@ -82,9 +84,12 @@ function squareAt(col: number, row: number, flipped: boolean): string {
 }
 
 /** Position of a square's top-right corner, in % of the board, for the badge overlay. */
-function corner(square: string, flipped: boolean): { left: string; top: string } {
+function corner(square: string, flipped: boolean, mobile: boolean): { left: string; top: string } {
   const { col, row } = topLeft(square, flipped);
-  return { left: `${(col + 1) * 12.5}%`, top: `${row * 12.5}%` };
+  // The phone board runs to the screen edge. Keep the entire disc inside on the last file/rank.
+  const left = mobile && col === 7 ? 97.5 : (col + 1) * 12.5;
+  const top = mobile && row === 0 ? 2.5 : row * 12.5;
+  return { left: `${left}%`, top: `${top}%` };
 }
 
 const NOTATION: CSSProperties = { fontSize: "clamp(10px, 2.05cqw, 17px)", fontWeight: 600, lineHeight: 1 };
@@ -367,15 +372,19 @@ function eventPosition(e: MouseEvent | TouchEvent): [number, number] | undefined
  * The pieces are chessground's (Lichess's board, docs/explore-mode.md §5.2): it moves them in the DOM
  * itself, so picking a piece up renders nothing in React.
  */
-export function BoardView({ fen, flipped, arrows, squareStyles, badge, endMarks, check = null, moves, promotion }: Props) {
+export function BoardView({ fen, flipped, arrows, squareStyles, badge, endMarks, check = null, moves, promotion, motion }: Props) {
+  const mobile = !!motion;
+  const lastStep = useRef(-Infinity);
+  const landing = useRef(0);
+  const container = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const boardRef = useRef<HTMLDivElement>(null);
   const cg = useRef<Api | null>(null);
   const layers = useRef<Layers | null>(null);
   // The latest props, for chessground's callbacks and the board's own listeners.
-  const props = useRef({ fen, flipped, moves, promotion });
+  const props = useRef({ fen, flipped, moves, promotion, motion });
   useLayoutEffect(() => {
-    props.current = { fen, flipped, moves, promotion };
+    props.current = { fen, flipped, moves, promotion, motion };
   });
   const movable = !!moves && !promotion;
 
@@ -425,9 +434,9 @@ export function BoardView({ fen, flipped, arrows, squareStyles, badge, endMarks,
       const { moves: current, fen: shown } = props.current;
       if (current?.onDrop(orig, dest)) return;
       // Taken back (a promotion to choose, a wrong retry): the piece snaps back.
-      api.set({ animation: { enabled: false } });
-      api.set({ fen: shown });
-      api.set({ animation: { enabled: true } });
+      const enabled = s.animation.enabled;
+      api.set({ fen: shown, animation: { enabled: false } });
+      api.set({ animation: { enabled } });
     };
 
     /** Shows what chessground has picked up, and gives it the picked-up piece's moves. */
@@ -574,7 +583,31 @@ export function BoardView({ fen, flipped, arrows, squareStyles, badge, endMarks,
   useLayoutEffect(() => {
     const api = cg.current!;
     api.cancelMove();
-    api.set({ fen });
+    const mode = props.current.motion;
+    if (mode) {
+      const now = performance.now();
+      const fast = mode === "fast" || now - lastStep.current < 130;
+      const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      // Tap-to-move starts a glide inside Chessground before React gets the new FEN.
+      // Preserve that plan, and don't replay a drag that already reached its target.
+      const settled = api.getFen() === fen.split(" ")[0];
+      const plan = api.state.animation.current;
+      let duration = 0;
+      if (settled && plan && !reduce) {
+        duration = Math.max(0, plan.start + 1 / plan.frequency - now);
+      } else {
+        duration = reduce || settled ? 0 : glideMs(api.state.pieces, fen, fast);
+        if (!duration) api.state.animation.current = undefined;
+        api.set({ fen, animation: { enabled: duration > 0, duration: duration || 150 } });
+      }
+      // The current plan owns its own clock. Restore the next tap's normal timing.
+      api.set({ animation: { enabled: !reduce, duration: 150 } });
+      if (duration) lastStep.current = now;
+      landing.current = now + duration;
+      const wrap = container.current!;
+      wrap.style.setProperty("--land", duration + "ms");
+      wrap.toggleAttribute("data-fast", fast);
+    } else api.set({ fen });
     layers.current!.select(null, []);
     layers.current!.hold(null);
   }, [fen]);
@@ -585,10 +618,18 @@ export function BoardView({ fen, flipped, arrows, squareStyles, badge, endMarks,
     layers.current!.reorient(flipped);
   }, [flipped]);
 
+  // An explored move may receive its grade from the server after the piece has landed.
+  // Wait only for travel that is still outstanding when the badge actually mounts.
+  useLayoutEffect(() => {
+    if (!mobile) return;
+    const remaining = Math.max(0, landing.current - performance.now() - 36);
+    container.current!.style.setProperty("--grade-delay", remaining + "ms");
+  }, [mobile, fen, badge?.square, badge?.classification]);
+
   // The king in check jitters once the move has landed. Chessground owns the piece's transform, so
   // the jitter uses the separate `translate` property (see .cg-check-wiggle in styles.css).
   useLayoutEffect(() => {
-    if (!check) return;
+    if (!check || mobile) return;
     const king = Array.from(wrapRef.current!.querySelectorAll<HTMLElement & { cgKey?: string }>("piece")).find(
       (p) => p.cgKey === check && !p.classList.contains("ghost"),
     );
@@ -604,7 +645,7 @@ export function BoardView({ fen, flipped, arrows, squareStyles, badge, endMarks,
       king.removeEventListener("animationend", done);
       king.classList.remove("cg-check-wiggle");
     };
-  }, [fen, check, flipped]);
+  }, [fen, check, flipped, mobile]);
 
   useLayoutEffect(() => {
     const api = cg.current!;
@@ -621,7 +662,7 @@ export function BoardView({ fen, flipped, arrows, squareStyles, badge, endMarks,
     : arrows;
 
   return (
-    <div className="board-wrap">
+    <div className="board-wrap" ref={container}>
       <div className={`board ${movable ? "board--movable" : ""}`} ref={boardRef}>
         <Squares flipped={flipped} squareStyles={squareStyles} marks={marks} />
         {check && <CheckSquare key={`${check}-${fen}`} square={check} flipped={flipped} />}
@@ -629,18 +670,18 @@ export function BoardView({ fen, flipped, arrows, squareStyles, badge, endMarks,
         <div className="cg-wrap" ref={wrapRef} />
         <Arrows arrows={shownArrows} flipped={flipped} drawing={drawing} />
       </div>
-      {badge?.animated && <AnimatedBadge key={`fx-${badge.square}-${badge.classification}-${fen}`} badge={badge} flipped={flipped} part="icon" />}
+      {!mobile && badge?.animated && <AnimatedBadge key={`fx-${badge.square}-${badge.classification}-${fen}`} badge={badge} flipped={flipped} part="icon" />}
       {badge && (
         <div
-          className={`board-badge ${badge.animated ? "board-badge--after-effect" : ""}`}
-          style={corner(badge.square, flipped)}
+          className={`board-badge ${badge.animated && !mobile ? "board-badge--after-effect" : ""}`}
+          style={corner(badge.square, flipped, mobile)}
           key={`${badge.square}-${badge.classification}-${fen}`}
         >
           <ClassificationIcon value={badge.classification} size={64} />
         </div>
       )}
       {endMarks?.map((m) => (
-        <div className="board-badge" style={corner(m.square, flipped)} key={`${m.square}-${m.mark}-${fen}`}>
+        <div className="board-badge" style={corner(m.square, flipped, mobile)} key={`${m.square}-${m.mark}-${fen}`}>
           <EndMarkIcon value={m.mark} size={64} />
         </div>
       ))}

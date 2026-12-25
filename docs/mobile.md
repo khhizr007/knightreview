@@ -100,12 +100,22 @@ The rules, as in the reference app:
 
 ## Launch
 
-Android's launch screen shows the logo tile (`android/app/src/main/res/drawable/kr_splash_icon.xml`, a
-vector, so it is sharp on every screen) on the app's page colour. `MainActivity` keeps it up until the page
-has drawn the same tile in the same place (`LaunchPlugin`, at most 3 s), then removes it at once, so the
-hand-over is invisible. The page then animates it (`src/mobile/Launch.tsx`, about a second): the knight
-hops and lands, a ring ripples out, the name rises in, and the tile flies into the game list's top bar
-while the list's rows come in one after another. With reduced motion it simply fades.
+Android and the WebView share a charcoal background. The system splash uses an explicit transparent
+drawable. Only the page draws the logo, so a rasterized system icon cannot change sharpness or
+position at handoff. On a slow cold start the background is visible until the WebView paints.
+The knight hops once and the tile settles into the setup or home logo in about 930 ms. Reduced
+motion skips the intro. Both adaptive launcher variants share the same 108 dp geometry, with cutouts for themed icons.
+
+## Board motion
+
+On mobile, ordinary travel takes 128–190 ms depending on distance. Captures fade as the incoming
+piece arrives. Hold-to-repeat shortens travel to 80 ms and centres the ribbon without smooth scrolling.
+The badge wrapper holds its position while the SVG fades and scales in. Standout moves briefly tint
+the square under the piece. Reduced motion skips the glide and the accent.
+
+To check a build, cold-start from both setup and a saved profile. Check round and squircle launcher
+masks. Step forward and back through captures, castling, a check and a standout move on both board
+orientations. Hold Next, release, then tap a piece and its destination. Repeat with animations disabled.
 
 ## Retry hints
 
@@ -186,8 +196,8 @@ npm run android:sync          # builds dist-app (--mode app) and copies it into 
 
 # 2. The APK, in WSL (Gradle on /mnt/c is slow, so build from a copy on the Linux disk):
 rsync -a --delete --exclude build --exclude .gradle --exclude local.properties \
-  /mnt/c/Users/khhizr/rea_projects/knightreview-mobile/frontend/android/ ~/work/kr-mobile/frontend/android/
-rsync -a --delete /mnt/c/Users/khhizr/rea_projects/knightreview-mobile/frontend/node_modules/@capacitor/ \
+  /mnt/c/Users/khhizr/rea_projects/chess-review-public/frontend/android/ ~/work/kr-mobile/frontend/android/
+rsync -a --delete /mnt/c/Users/khhizr/rea_projects/chess-review-public/frontend/node_modules/@capacitor/ \
   ~/work/kr-mobile/frontend/node_modules/@capacitor/
 cd ~/work/kr-mobile/frontend/android
 echo "sdk.dir=$HOME/tools/android-sdk" > local.properties

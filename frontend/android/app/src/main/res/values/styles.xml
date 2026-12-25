@@ -16,9 +16,7 @@
         <item name="android:windowBackground">@color/kr_background</item>
     </style>
 
-    <!-- Launch screen: the app's page colour with the logo tile, a sharp vector (Android 12 and newer
-         draw it themselves; older versions get the same from the splash screen library). MainActivity
-         keeps it up until the page has drawn the same tile, then the page takes over. -->
+    <!-- Match the WebView background during cold start. The animated mark lives in Launch.tsx. -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/kr_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/kr_splash_icon</item>

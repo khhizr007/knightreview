@@ -2051,18 +2051,32 @@ button.m-tally__count:active {
 
 /* ------------------------------------------------------------------- launch (Launch.tsx) */
 
-/* The same tile as the system launch screen (drawable/kr_splash_icon.xml): 120 px, centred. */
 .m-launch {
   position: fixed;
   inset: 0;
   z-index: 50;
   display: grid;
   place-items: center;
+  touch-action: none;
+}
+
+/* Fade the backdrop independently so the travelling tile stays opaque. */
+.m-launch::before {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: var(--bg);
-  pointer-events: none;
+}
+
+.m-launch.is-leaving::before {
+  transition: opacity 280ms ease-out;
+  opacity: 0;
 }
 
 .m-launch__tile {
+  width: 120px;
+  height: 120px;
+  animation: m-arrive 170ms var(--m-ease-out);
   position: relative;
   border-radius: 22%;
   background: linear-gradient(160deg, #9ccf63 0%, var(--green-300) 45%, var(--green-400) 100%);
@@ -2078,6 +2092,7 @@ button.m-tally__count:active {
   width: 104px;
   height: 104px;
   transform-origin: 50% 90%;
+  animation: m-knight-hop 360ms 80ms;
 }
 
 .m-launch__knight svg {
@@ -2090,11 +2105,29 @@ button.m-tally__count:active {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: 0 0 0 3px var(--green-300);
+  box-shadow: 0 0 0 2px var(--green-300);
+  animation: m-landing 260ms ease-out 320ms;
   opacity: 0;
 }
 
+@keyframes m-arrive {
+  from { opacity: 0; transform: scale(.93); }
+}
+
+@keyframes m-knight-hop {
+  0% { animation-timing-function: ease-out; }
+  36% { transform: translateY(-12px) rotate(-8deg); animation-timing-function: ease-in; }
+  67% { transform: scale(1.045, .94); animation-timing-function: ease-out; }
+  100% { transform: none; }
+}
+
+@keyframes m-landing {
+  from { opacity: .42; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.36); }
+}
+
 .m-launch__word {
+  animation: m-arrive 220ms var(--m-ease) 170ms both;
   position: absolute;
   top: calc(50% + 60px + 22px);
   left: 0;
@@ -2104,7 +2137,10 @@ button.m-tally__count:active {
   font-weight: 800;
   letter-spacing: -0.02em;
   text-align: center;
-  opacity: 0;
+}
+
+.m-launch.is-leaving .m-launch__word {
+  animation: m-fade-out 140ms ease-in forwards;
 }
 
 .m-launch__word span {
@@ -2113,8 +2149,7 @@ button.m-tally__count:active {
 
 /* ------------------------------------------------------------------- motion
  *
- * Entrances that say what just arrived: the game list's rows one after another (after the launch
- * on a cold start), the report's sections and counts, the move's badge popping onto its square,
+ * Entrances that say what just arrived: the game list's rows, the report's sections and counts, the move's badge popping onto its square,
  * and buttons that give under the finger.
  */
 
@@ -2150,14 +2185,10 @@ button.m-tally__count:active {
   animation-delay: calc(var(--i, 0) * 35ms);
 }
 
+/* Let the list settle behind the opaque cover. Avoid staggered rows jumping
+   to their final position halfway through the flight. */
 .m-app--launch .m-game {
-  animation-delay: calc(1.05s + var(--i, 0) * 40ms);
-}
-
-.m-app--launch .m-home__intro,
-.m-app--launch .m-chips,
-.m-app--launch .m-day__label {
-  animation: m-rise 0.42s var(--m-ease) 0.95s both;
+  animation-delay: 0s;
 }
 
 /* The report, the first time it opens: sections rise in turn, the graph draws from the left, the
@@ -2205,10 +2236,56 @@ button.m-tally__count:active {
   animation: m-rise 0.45s var(--m-ease) 0.35s both;
 }
 
-/* The move's class badge pops onto its square once the piece lands (the lit-square entrances of
- * Brilliant, Great and Tricky keep their own). */
-.m-app .board-badge:not(.board-badge--after-effect) {
-  animation: m-pop-in 0.34s cubic-bezier(0.3, 1.6, 0.5, 1) var(--land) both;
+/* The wrapper owns the square anchor. Animate only the artwork, never its translation.
+   Start in the glide's deceleration so the disc resolves just after contact. */
+.m-app .board-badge {
+  width: 5.1%;
+  animation: none;
+  filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 32%));
+}
+
+.m-app .board-badge svg {
+  transform-origin: center;
+  animation: m-grade 155ms ease-out var(--grade-delay, 0ms) both;
+}
+
+@keyframes m-grade {
+  0% { opacity: 0; transform: scale(.68); }
+  45% { opacity: 1; }
+  64% { transform: scale(1.055); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* Standout moves get a wash under the piece, leaving its silhouette unobstructed. */
+.m-app .board-effect__square {
+  background: var(--effect-color);
+  animation: m-grade-light 340ms ease-out var(--grade-delay, 0ms) both;
+}
+
+@keyframes m-grade-light {
+  0%, 100% { opacity: 0; }
+  24% { opacity: .52; }
+}
+
+.m-app .cg-wrap piece.anim {
+  will-change: transform;
+}
+
+.m-app .cg-wrap piece.fading {
+  animation: m-capture var(--land) ease-out both;
+}
+
+@keyframes m-capture {
+  0%, 32% { opacity: 1; }
+  90%, 100% { opacity: 0; }
+}
+
+.m-app .board-wrap[data-fast] .board-badge svg {
+  animation: badge-fade 42ms linear var(--grade-delay, 0ms) both;
+}
+
+.m-app .board-wrap[data-fast] .board-effect {
+  display: none;
 }
 
 /* The coach's note slides in from the side the move came from. */
@@ -2278,6 +2355,7 @@ button.m-tally__count:active {
   .m-app *,
   .m-app *::before,
   .m-app *::after {
+    animation-delay: 0ms !important;
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;

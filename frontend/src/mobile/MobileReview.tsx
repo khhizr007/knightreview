@@ -74,6 +74,11 @@ export function MobileReview({ c, onBack }: Props) {
   const [menu, setMenu] = useState(false);
   const [haptics, setHaptics] = useState(hapticsEnabled);
   const scrubbing = useRef(false);
+  const [fast, setFast] = useState(false);
+  const onHold = (holding: boolean) => {
+    scrubbing.current = holding;
+    setFast(holding);
+  };
   useReviewHaptics(c, scrubbing);
 
   const coach = c.coach;
@@ -84,13 +89,10 @@ export function MobileReview({ c, onBack }: Props) {
   const secondary = actions.filter((a) => a !== primary);
   const canScrubForward = navMode && (coach?.kind === "move" || coach?.kind === "start" || coach?.kind === "sideline");
 
-  const holdPrev = useHoldRepeat(
-    () => c.stepBoard(-1),
-    (h) => (scrubbing.current = h),
-  );
+  const holdPrev = useHoldRepeat(() => c.stepBoard(-1), onHold);
   const holdNext = useHoldRepeat(
     () => c.stepBoard(1),
-    (h) => (scrubbing.current = h),
+    onHold,
     canScrubForward,
     () => primary?.onClick(),
   );
@@ -150,6 +152,7 @@ export function MobileReview({ c, onBack }: Props) {
         <EvalStrip whiteExpectedPoints={evalShown?.ep ?? null} evaluation={evalShown?.eval ?? null} />
         <div className="m-boardbox" ref={boardBox}>
           <BoardView
+            motion={fast ? "fast" : "mobile"}
             fen={c.displayFen}
             flipped={c.boardFlipped}
             arrows={c.arrows}
@@ -193,6 +196,7 @@ export function MobileReview({ c, onBack }: Props) {
 
       <footer className="m-review__dock">
         <MoveRibbon
+          fast={fast}
           plies={review.plies}
           ply={c.ply}
           onSelect={(p) => c.go(p)}
