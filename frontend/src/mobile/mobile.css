@@ -2378,9 +2378,12 @@ button.m-tally__count:active {
   display: block;
   margin: 0 auto;
   padding: 0 16px;
-  min-height: 44px;
+  min-height: 40px;
+  border: 0;
+  background: none;
   color: var(--green-200);
-  font-size: .92rem;
+  font-size: 0.82rem;
   font-weight: 700;
   text-decoration: underline;
+  text-underline-offset: 3px;
 }
