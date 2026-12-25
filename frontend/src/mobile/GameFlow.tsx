@@ -185,6 +185,7 @@ function ReviewProgress({
         <EvalStrip whiteExpectedPoints={null} evaluation={null} />
         <div className="m-boardbox">
           <BoardView
+            motion="mobile"
             fen={fen}
             flipped={bottom === "black"}
             arrows={[]}
