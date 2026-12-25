@@ -25,3 +25,10 @@ data/reviews/
 
 # Local Compose override (may hold a custom book mount).
 compose.override.yaml
+
+# Android upload credentials must never enter source control.
+*.keystore
+*.jks
+*.p12
+key.properties
+keystore.properties

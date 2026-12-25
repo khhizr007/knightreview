@@ -166,7 +166,7 @@ Where we differ:
 - Haptics have their own switch in Settings and in the review options.
 
 The table is data in `src/platform/haptics.ts`; the plugin is
-`android/app/src/main/java/online/knightreview/app/HapticsPlugin.java`.
+`android/app/src/main/java/com/devianlabs/knightreview/HapticsPlugin.java`.
 
 ## What the app keeps, and where it talks to
 
@@ -184,6 +184,9 @@ The table is data in `src/platform/haptics.ts`; the plugin is
   for reviews. Requests go through Capacitor's native HTTP (`CapacitorHttp`), so the server needs no
   CORS change.
 - Sounds: the app's own (see "Sounds"); the website's sound pack is left out of the app build.
+- Android cloud backup and device-to-device transfer are off (`allowBackup="false"` and
+  `res/xml/data_extraction_rules.xml`), so usernames and reviews never leave the phone that way.
+  Cleartext HTTP is refused (`usesCleartextTraffic="false"`).
 
 ## Building the APK
 
@@ -209,9 +212,29 @@ JAVA_HOME=~/tools/re/jdk21 ./gradlew --no-daemon assembleDebug
 Install on a phone with USB debugging on: `adb install -r app-debug.apk`, or copy the APK to the phone
 and open it (allow installs from that app).
 
-A Play Store release needs a signed bundle (`./gradlew bundleRelease` with your own upload key; keep the
-key out of the repository), a privacy policy URL, store screenshots and the listing icon
-(`docs/mobile/play-icon-512.png`).
+### The Play Store bundle
+
+The Play package is `com.devianlabs.knightreview` (registered in Play Console by Devian Labs Studio).
+Play App Signing holds the app signing key; the bundle is signed with an upload key that never enters
+the repository. The release build signs only when these are set (otherwise `bundleRelease` makes an
+unsigned bundle):
+
+```bash
+export KR_UPLOAD_STORE=~/.local/share/knightreview/knightreview-upload.p12   # PKCS12 upload key
+export KR_UPLOAD_ALIAS=knightreview
+export KR_UPLOAD_STORE_PASSWORD=...   # never commit; PKCS12 uses the same password for the key
+export KR_UPLOAD_KEY_PASSWORD="$KR_UPLOAD_STORE_PASSWORD"
+JAVA_HOME=~/tools/re/jdk21 ./gradlew --no-daemon bundleRelease
+# → app/build/outputs/bundle/release/app-release.aab
+```
+
+Raise `versionCode` in `android/app/build.gradle` for every upload. Play refuses a code it has seen.
+Back up the upload key and its password. If it is lost, Play Console can reset the upload key (App
+integrity → Play app signing), but that takes a support request.
+
+The privacy policy is `frontend/public/privacy.html`: the app bundles it (Settings → Privacy policy, and
+the link on setup) and the website serves it at `https://knightreview.online/privacy.html` for the
+store listing. The listing icon is `docs/mobile/play-icon-512.png`.
 
 ## Checked so far
 

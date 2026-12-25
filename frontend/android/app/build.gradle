@@ -1,10 +1,10 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace = "online.knightreview.app"
+    namespace = "com.devianlabs.knightreview"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "online.knightreview.app"
+        applicationId "com.devianlabs.knightreview"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
@@ -16,8 +16,21 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // CI and local builds receive the upload key at signing time only.
+    def uploadStore = System.getenv('KR_UPLOAD_STORE')
+    if (uploadStore) {
+        signingConfigs {
+            upload {
+                storeFile file(uploadStore)
+                storePassword System.getenv('KR_UPLOAD_STORE_PASSWORD')
+                keyAlias System.getenv('KR_UPLOAD_ALIAS')
+                keyPassword System.getenv('KR_UPLOAD_KEY_PASSWORD')
+            }
+        }
+    }
     buildTypes {
         release {
+            if (uploadStore) signingConfig signingConfigs.upload
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

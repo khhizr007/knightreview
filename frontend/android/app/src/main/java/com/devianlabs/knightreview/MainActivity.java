@@ -1,4 +1,4 @@
-package online.knightreview.app;
+package com.devianlabs.knightreview;
 
 import android.os.Bundle;
 import androidx.core.splashscreen.SplashScreen;

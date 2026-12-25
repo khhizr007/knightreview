@@ -2365,3 +2365,25 @@ button.m-tally__count:active {
 .m-row__label--danger {
   color: var(--c-blunder, #fa412d);
 }
+
+.m-privacy {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  margin-bottom: var(--m-bottom);
+}
+
+.m-app .m-privacy-link {
+  display: block;
+  margin: 0 auto;
+  padding: 0 16px;
+  min-height: 40px;
+  border: 0;
+  background: none;
+  color: var(--green-200);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

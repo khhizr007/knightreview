@@ -12,6 +12,7 @@ import { Home } from "./Home";
 import { Launch } from "./Launch";
 import { NavContext, type Nav, type Route } from "./nav";
 import { Settings } from "./Settings";
+import { TopBar } from "./ui";
 import { Setup } from "./Setup";
 import "./mobile.css";
 
@@ -100,6 +101,13 @@ export function MobileApp() {
         return profile ? <Home profile={profile} active={active} /> : <Setup />;
       case "game":
         return <GameFlow game={route.game} />;
+      case "privacy":
+        return (
+          <div className="m-screen-body">
+            <TopBar title="Privacy policy" onBack={back} />
+            <iframe title="KnightReview privacy policy" className="m-privacy" src="/privacy.html" />
+          </div>
+        );
       case "settings":
         return <Settings onProfileChange={() => setProfile(loadProfile())} />;
     }

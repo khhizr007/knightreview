@@ -9,6 +9,7 @@ export type Route =
   | { name: "home" }
   /** A game's review: the saved one when the phone has it, else a fresh run. */
   | { name: "game"; game: OnlineGame }
+  | { name: "privacy" }
   | { name: "settings" };
 
 export interface Nav {

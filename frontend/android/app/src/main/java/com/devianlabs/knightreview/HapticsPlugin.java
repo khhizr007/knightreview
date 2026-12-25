@@ -1,10 +1,11 @@
-package online.knightreview.app;
+package com.devianlabs.knightreview;
 
 import android.content.Context;
 import android.media.AudioAttributes;
 import android.os.Build;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
+import android.os.VibrationEffect.Composition;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import com.getcapacitor.JSArray;
@@ -27,9 +28,6 @@ import org.json.JSONObject;
 @CapacitorPlugin(name = "KrHaptics")
 public class HapticsPlugin extends Plugin {
 
-    /** CLICK, THUD, SPIN, QUICK_RISE, SLOW_RISE, QUICK_FALL, TICK, LOW_TICK. */
-    private static final int[] PRIMITIVES = { 1, 2, 3, 4, 5, 6, 7, 8 };
-
     private Vibrator vibrator;
     private String level = "none";
 
@@ -44,7 +42,10 @@ public class HapticsPlugin extends Plugin {
         }
         if (vibrator == null || !vibrator.hasVibrator()) {
             level = "none";
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && vibrator.areAllPrimitivesSupported(PRIMITIVES)) {
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && vibrator.areAllPrimitivesSupported(
+            Composition.PRIMITIVE_CLICK, Composition.PRIMITIVE_THUD, Composition.PRIMITIVE_SPIN,
+            Composition.PRIMITIVE_QUICK_RISE, Composition.PRIMITIVE_SLOW_RISE, Composition.PRIMITIVE_QUICK_FALL,
+            Composition.PRIMITIVE_TICK, Composition.PRIMITIVE_LOW_TICK)) {
             level = "rich";
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             level = "basic";
@@ -90,6 +91,7 @@ public class HapticsPlugin extends Plugin {
     }
 
     private void vibrate(VibrationEffect effect) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || vibrator == null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH));
         } else {
