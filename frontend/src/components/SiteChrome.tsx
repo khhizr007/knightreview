@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { REPO, REPO_URL } from "../lib/repo";
+import { PLAY_URL, REPO, REPO_URL } from "../lib/repo";
+import { androidBrowser } from "../platform/native";
 
 const CACHE_KEY = "chess-review:github-stars";
 /** GitHub allows 60 unauthenticated API calls an hour; one an hour per visitor is plenty. */
@@ -76,6 +77,34 @@ export function GitHubStars() {
   );
 }
 
+/** A phone outline. */
+export function PhoneIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2">
+      <rect x="6" y="2.5" width="12" height="19" rx="2.5" />
+      <path d="M10.5 18h3" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/**
+ * "Get the app" for the top bar. On an Android phone it opens Google Play; anywhere else it scrolls to
+ * the app section, where a desktop visitor can scan the QR code.
+ */
+export function GetTheApp() {
+  return androidBrowser ? (
+    <a className="get-app" href={PLAY_URL} target="_blank" rel="noreferrer">
+      <PhoneIcon />
+      Get the app
+    </a>
+  ) : (
+    <a className="get-app" href="#app">
+      <PhoneIcon />
+      Get the app
+    </a>
+  );
+}
+
 export function SiteFooter() {
   return (
     <footer className="site-footer">
@@ -92,6 +121,9 @@ export function SiteFooter() {
           .
         </p>
         <nav className="site-footer__links" aria-label="Project">
+          <a href={PLAY_URL} target="_blank" rel="noreferrer">
+            Android app
+          </a>
           <a href={REPO_URL} target="_blank" rel="noreferrer">
             Source
           </a>

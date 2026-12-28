@@ -1,5 +1,10 @@
+import appScreen from "../assets/app/app-review-screen.webp";
+import playBadge from "../assets/app/google-play-badge.png";
+import playQr from "../assets/app/google-play-qr.svg";
 import { FAQ } from "../lib/faq";
-import { EXTENSION_URL, REPO_URL } from "../lib/repo";
+import { EXTENSION_URL, PLAY_URL, REPO_URL } from "../lib/repo";
+
+const APP_POINTS = ["Reviews saved on your phone", "Sounds and haptics", "Free, with no account"];
 
 const STEPS = [
   { title: "Enter your username", text: "Your Chess.com or Lichess name, or paste a PGN from anywhere." },
@@ -100,6 +105,43 @@ export function LandingInfo() {
             .
           </p>
         </article>
+      </section>
+
+      <section id="app" className="landing-app" aria-labelledby="app-title">
+        <div className="landing-app__copy">
+          <p className="landing-app__eyebrow">Android app</p>
+          <h2 id="app-title" className="landing-info__heading landing-app__title">
+            Review your games on your phone
+          </h2>
+          <p>
+            The same free review, made for your phone. Your recent games are one tap away, and every review you finish
+            stays on your phone.
+          </p>
+          <ul className="landing-app__points">
+            {APP_POINTS.map((point) => (
+              <li key={point}>{point}</li>
+            ))}
+          </ul>
+          <div className="landing-app__get">
+            <a className="landing-app__badge" href={PLAY_URL} target="_blank" rel="noreferrer">
+              <img src={playBadge} alt="Get it on Google Play" width={188} height={56} />
+            </a>
+            <div className="landing-app__qr">
+              <img src={playQr} alt="" width={76} height={76} />
+              <span>Scan with your phone&apos;s camera</span>
+            </div>
+          </div>
+        </div>
+        <div className="landing-app__phone">
+          <img
+            src={appScreen}
+            alt="The KnightReview app on a phone, showing a Brilliant move with the coach's explanation"
+            width={560}
+            height={996}
+            loading="lazy"
+            decoding="async"
+          />
+        </div>
       </section>
 
       <section className="landing-info__faq" aria-labelledby="faq-title">

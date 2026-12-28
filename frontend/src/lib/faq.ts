@@ -24,6 +24,10 @@ export const FAQ: FaqEntry[] = [
     a: "Yes. Add the free KnightReview extension to Chrome or Edge. When you click Review on a finished Chess.com game, the game opens in KnightReview instead, so your daily Chess.com review is not used.",
   },
   {
+    q: "Is there a mobile app?",
+    a: "Yes. KnightReview is free on Google Play for Android phones. It gives the same review as this site, and the reviews you finish stay saved on your phone.",
+  },
+  {
     q: "How is a Brilliant move decided?",
     a: "A Brilliant move is the best move, or very close to it, that gives up a piece. Your position must still be good afterwards, and you must not already be winning easily.",
   },
