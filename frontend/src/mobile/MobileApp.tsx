@@ -6,6 +6,7 @@ import { ClassificationIconDefs } from "../components/ClassificationIcon";
 import { PieceDefs } from "../components/pieces";
 import { initHaptics } from "../platform/haptics";
 import { isNative } from "../platform/native";
+import { initOfflineReviews } from "../platform/offline";
 import { loadProfile, type Profile } from "../platform/storage";
 import { GameFlow } from "./GameFlow";
 import { Home } from "./Home";
@@ -25,6 +26,9 @@ interface Entry {
 let nextId = 1;
 /** The launch plays once per start of the app, not when the app's screens remount. */
 let launched = false;
+
+// Reviews run on the phone when it can (before any screen sends a request).
+initOfflineReviews();
 
 export function MobileApp() {
   const [launching, setLaunching] = useState(() => !launched);
