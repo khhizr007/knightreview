@@ -115,6 +115,13 @@ piece arrives. Hold-to-repeat shortens travel to 80 ms and centres the ribbon wi
 The badge wrapper holds its position while the SVG fades and scales in. Standout moves briefly tint
 the square under the piece. Reduced motion skips the glide and the accent.
 
+Pull to refresh (`src/mobile/pull.ts`): the list follows the finger with a resistance that grows
+smoothly (no hard stop), ticks once at the threshold, and on release eases to a held place while
+the games load (the spinner shows at least 600 ms), then eases back. The finger's moves never go
+through React: each frame writes the list's and the indicator's transforms, which the compositor
+moves without layout. A pull starts only at the top of the list, and not when the finger first goes
+sideways or up.
+
 To check a build, cold-start from both setup and a saved profile. Check round and squircle launcher
 masks. Step forward and back through captures, castling, a check and a standout move on both board
 orientations. Hold Next, release, then tap a piece and its destination. Repeat with animations disabled.

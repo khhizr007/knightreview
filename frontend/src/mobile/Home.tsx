@@ -11,6 +11,7 @@ import { gameKey, loadGames, profileSites, reviewIndex, saveGames, type Profile,
 import { agoText, dayLabel, endingText, finalFen, openingName, plyCount, speedLabel } from "./games";
 import { MIcons } from "./icons";
 import { useNav } from "./nav";
+import { usePullToRefresh } from "./pull";
 import { IconButton, Spinner } from "./ui";
 
 /** Games loaded per site. */
@@ -76,7 +77,7 @@ export function Home({ profile, active }: { profile: Profile; active: boolean })
   const speeds = useMemo(() => [...new Set(games.map((g) => g.speed).filter(Boolean))], [games]);
   const shown = filter === "all" ? games : games.filter((g) => g.speed === filter);
 
-  const pull = usePullToRefresh(() => void refresh(), loading);
+  const pull = usePullToRefresh(() => void refresh(), loading, () => haptic("selection"));
   const sites = profileSites(profile);
 
   return (
@@ -95,13 +96,13 @@ export function Home({ profile, active }: { profile: Profile; active: boolean })
         </div>
       </header>
 
-      <div className="m-home__scroll" ref={pull.ref}>
-        <div className="m-pull" style={{ height: pull.offset }} aria-hidden={pull.offset === 0}>
-          <span className={`m-pull__icon ${pull.armed ? "is-armed" : ""}`} style={{ opacity: Math.min(1, pull.offset / 48) }}>
-            {loading ? <Spinner size={22} /> : MIcons.refresh}
-          </span>
+      <div className="m-home__scroll" ref={pull.scroller}>
+        {/* Moved by usePullToRefresh, frame by frame, without React. */}
+        <div className="m-pull" ref={pull.indicator} aria-hidden="true">
+          <span className="m-pull__icon">{pull.holding ? <Spinner size={22} /> : MIcons.refresh}</span>
         </div>
 
+        <div className="m-home__content" ref={pull.content}>
         <div className="m-home__intro">
           <h1 className="m-home__title">Your games</h1>
           <p className="m-home__who">
@@ -111,7 +112,7 @@ export function Home({ profile, active }: { profile: Profile; active: boolean })
                 {SITE_NAMES[s.site]} · <strong>{s.username}</strong>
               </Fragment>
             ))}
-            {loading && games.length > 0 && <Spinner size={14} />}
+            {loading && !pull.holding && games.length > 0 && <Spinner size={14} />}
           </p>
         </div>
 
@@ -158,6 +159,7 @@ export function Home({ profile, active }: { profile: Profile; active: boolean })
           onReview={(game) => nav.push({ name: "game", game })}
           username={(g) => sites.find((s) => s.site === g.site)?.username ?? null}
         />
+        </div>
       </div>
     </div>
   );
@@ -319,65 +321,4 @@ function GameDetails({
       </div>
     </div>
   );
-}
-
-/**
- * Pull the list down from its top to refresh: the indicator follows the finger with resistance,
- * ticks once when the pull is far enough, and refreshes on release.
- */
-function usePullToRefresh(onRefresh: () => void, busy: boolean) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [offset, setOffset] = useState(0);
-  const [armed, setArmed] = useState(false);
-  const latest = useRef({ onRefresh, busy });
-  useEffect(() => {
-    latest.current = { onRefresh, busy };
-  });
-  useEffect(() => {
-    if (!busy) setOffset(0);
-  }, [busy]);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const THRESHOLD = 64;
-    let startY: number | null = null;
-    let current = 0;
-    let wasArmed = false;
-    const onStart = (e: TouchEvent) => {
-      startY = el.scrollTop <= 0 && !latest.current.busy ? (e.touches[0]?.clientY ?? null) : null;
-    };
-    const onMove = (e: TouchEvent) => {
-      if (startY === null) return;
-      const dy = (e.touches[0]?.clientY ?? startY) - startY;
-      current = dy > 0 ? Math.min(96, dy * 0.45) : 0;
-      setOffset(current);
-      const isArmed = current >= THRESHOLD;
-      if (isArmed !== wasArmed) {
-        wasArmed = isArmed;
-        setArmed(isArmed);
-        if (isArmed) haptic("selection");
-      }
-    };
-    const onEnd = () => {
-      if (startY === null) return;
-      startY = null;
-      if (wasArmed) {
-        setOffset(48);
-        latest.current.onRefresh();
-      } else setOffset(0);
-      wasArmed = false;
-      setArmed(false);
-    };
-    el.addEventListener("touchstart", onStart, { passive: true });
-    el.addEventListener("touchmove", onMove, { passive: true });
-    el.addEventListener("touchend", onEnd);
-    el.addEventListener("touchcancel", onEnd);
-    return () => {
-      el.removeEventListener("touchstart", onStart);
-      el.removeEventListener("touchmove", onMove);
-      el.removeEventListener("touchend", onEnd);
-      el.removeEventListener("touchcancel", onEnd);
-    };
-  }, []);
-  return { ref, offset, armed };
 }

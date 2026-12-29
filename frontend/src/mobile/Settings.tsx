@@ -183,25 +183,22 @@ export function Settings({ onProfileChange }: { onProfileChange: () => void }) {
 
         <h2 className="m-section">About</h2>
         <div className="m-card m-about">
-          {phoneReviews ? (
-            <p>
-              KnightReview is free and open source. We check usernames with your selected chess site. Reviews run on this
-              phone, with Stockfish 18 and the same rules as our server, so your games are not sent anywhere.
-            </p>
-          ) : (
-            <p>
-              KnightReview is free and open source. We check usernames with your selected chess site.
-              Reviews use our server, which normally keeps a copy for one day. Older reviews may be sent again when you explore moves.
-            </p>
-          )}
+          <p>KnightReview is free and open source. Support us by giving it a star on GitHub.</p>
+          <p>
+            We check usernames with your selected chess site.
+            {!phoneReviews &&
+              " Reviews use our server, which normally keeps a copy for one day. Older reviews may be sent again when you explore moves."}
+          </p>
           <p>Not affiliated with Chess.com or Lichess.</p>
-          <button type="button" className="m-btn m-btn--quiet" onClick={() => nav.push({ name: "privacy" })}>
-            Privacy policy
-          </button>
-          <a className="m-btn m-btn--quiet m-btn--icon-end" href="https://github.com/khhizr007/knightreview" target="_blank" rel="noopener noreferrer">
-            Source code
-            {MIcons.external}
-          </a>
+          <div className="m-about__links">
+            <button type="button" className="m-btn m-btn--quiet" onClick={() => nav.push({ name: "privacy" })}>
+              Privacy policy
+            </button>
+            <a className="m-btn m-btn--quiet" href="https://github.com/khhizr007/knightreview" target="_blank" rel="noopener noreferrer">
+              {MIcons.star}
+              Star on GitHub
+            </a>
+          </div>
         </div>
       </div>
     </div>
