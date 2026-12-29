@@ -132,6 +132,12 @@ pub struct PlyReview {
     #[serde(default)]
     #[ts(skip)]
     pub wins_material_event: Option<bool>,
+    /// The full engine lines (UCI) behind `lines`, which keep only their first moves for display.
+    /// A sideline that starts here is judged on this search, so the board never disagrees with
+    /// the review about a move the review already weighed. None in reviews stored before it.
+    #[serde(default)]
+    #[ts(skip)]
+    pub line_pvs: Option<Vec<Vec<String>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -3,12 +3,13 @@ import { ApiError, api } from "../api/client";
 import type { JudgeLine } from "../api/generated/JudgeLine";
 import type { JudgeMoveRequest } from "../api/generated/JudgeMoveRequest";
 import type { JudgeThreats } from "../api/generated/JudgeThreats";
+import type { PlyReview } from "../api/generated/PlyReview";
 import type { ReviewResult } from "../api/generated/ReviewResult";
 import type { SidelineJudgement } from "../api/generated/SidelineJudgement";
 import type { PlayedMove } from "../lib/chess";
 import type { LiveLine } from "../lib/engine/controller";
 import type { Sideline } from "../lib/explore";
-import { JUDGE_DEPTH, type LiveEngine, type Threats } from "./useLiveEngine";
+import type { LiveEngine, Threats } from "./useLiveEngine";
 
 export interface Judged {
   judgement: SidelineJudgement;
@@ -29,17 +30,43 @@ function judgeThreats(threats: Threats): JudgeThreats {
   return out;
 }
 
+/** A stored ply, with the full engine lines the server keeps behind `lines` (not in the API type). */
+type StoredPly = PlyReview & { line_pvs?: unknown };
+
+/** A ply without its notes and engine lines. */
+function bare(p: StoredPly): PlyReview {
+  const ply: StoredPly = { ...p, lines: [], explanation: [], coach: { sentences: [], show_lines: [], events: [] } };
+  delete ply.line_pvs;
+  return ply;
+}
+
 /**
  * The review as the judge needs it, to send along: the game up to the branch, without the engine
- * lines and notes of its moves (a 35-move review drops from about 350 kB to some 20 kB).
+ * lines and notes of its moves (a 35-move review drops from about 350 kB to some 20 kB), and the
+ * review's lines of the branch position, which a sideline's first move is judged on.
  */
 export function reviewForJudge(review: ReviewResult, fromPly: number): ReviewResult {
+  const branch = review.plies[fromPly] as StoredPly | undefined;
   return {
     ...review,
-    plies: review.plies.slice(0, fromPly).map((p) => ({ ...p, lines: [], explanation: [], coach: { sentences: [], show_lines: [], events: [] } })),
+    plies: [
+      ...review.plies.slice(0, fromPly).map(bare),
+      ...(branch ? [{ ...bare(branch), lines: branch.lines, line_pvs: branch.line_pvs } as PlyReview] : []),
+    ],
     graph: [],
     biggest_swings: [],
   };
+}
+
+/**
+ * The review's engine lines of game position `fromPly`, as the judge takes them, when it searched
+ * that position: a sideline's first move from there is judged on them, not on a browser search.
+ * The server replaces them with the full lines it kept; these carry the moves the review shows.
+ */
+export function branchLines(review: ReviewResult, fromPly: number): JudgeLine[] | null {
+  const lines = review.plies[fromPly]?.lines ?? [];
+  const out = lines.filter((l) => l.moves?.length).map((l) => ({ eval: l.eval, depth: l.depth, pv: l.moves.map((m) => m.uci) }));
+  return out.length && out.length === lines.length ? out : null;
 }
 
 /** Key of an explored move: the review, the branch ply and the moves from there up to it. */
@@ -58,10 +85,12 @@ export type JudgedOf = (fromPly: number, moves: readonly PlayedMove[]) => Judged
 const gone = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 0);
 
 /**
- * Classifies the shown sideline move with the review's rules on the server, and gets the coach's
- * note for it (docs/explore-mode.md §5.5), from the browser engine's lines of the positions before
- * and after it and its threat searches, once, as soon as both positions reach the shallow
- * `JUDGE_DEPTH`. Returns a lookup of every explored move judged so far, in any line.
+ * Classifies the shown sideline move with the review's rules on the server (or on the copy of it
+ * in the phone app), and gets the coach's note for it (docs/explore-mode.md §5.5), from the lines
+ * of the positions before and after it and its threat searches, once, as soon as they reach the
+ * live engine's `judgeDepth`. The lines before a sideline's first move are the review's
+ * (`branchLines`), so a move the review weighed gets the grade it implies; the rest come from the
+ * browser engine. Returns a lookup of every explored move judged so far, in any line.
  *
  * The server keeps a review for a day. Past that (a review kept on the phone), the review is sent
  * along with each move instead. `unavailable` is set when neither works (no connection, or a
@@ -82,27 +111,36 @@ export function useSidelineJudge(
   const cursor = line?.cursor ?? 0;
   const key = line && cursor > 0 ? keyOf(reviewId, line.fromPly, line.moves.slice(0, cursor)) : null;
 
-  const before = live.prior;
-  const after = over ? null : live.analysis;
-  const ready = !!before && before.lines.length > 0 && (over || (!!after && after.lines.length > 0)) && live.threatsReady;
-  const depth = ready ? Math.min(before!.depth, over ? Infinity : after!.depth) : 0;
-  const due = ready && depth >= JUDGE_DEPTH;
+  // A sideline's first move is judged on the review's lines of its branch, a game position, which
+  // the browser does not search (`useLiveEngine`'s `known`). A move among those lines needs nothing
+  // more: the review weighed it. Any other move needs the position after it, and a later sideline
+  // move the browser's search of the position before it too.
+  const branch = line && cursor === 1 ? branchLines(review, line.fromPly) : null;
+  const shownUci = line && cursor > 0 ? line.moves[cursor - 1]?.uci : undefined;
+  const weighed = !!branch && branch.some((l) => l.pv[0] === shownUci);
+  const before = branch ? null : live.prior;
+  const after = over || weighed ? null : live.analysis;
+  const needsAfter = !over && !weighed;
+  const beforeReady = !!branch || (!!before && before.lines.length > 0);
+  const ready = beforeReady && (!needsAfter || (!!after && after.lines.length > 0)) && live.threatsReady;
+  const depth = ready ? Math.min(before?.depth ?? Infinity, needsAfter ? after!.depth : Infinity) : 0;
+  const due = ready && depth >= live.judgeDepth;
 
   // The latest lines, read when a stage is reached (they change with every engine update).
-  const latest = useRef({ before, after, threats: live.threats, line, judged, review });
+  const latest = useRef({ branch, before, after, threats: live.threats, line, judged, review });
   useEffect(() => {
-    latest.current = { before, after, threats: live.threats, line, judged, review };
+    latest.current = { branch, before, after, threats: live.threats, line, judged, review };
   });
 
   useEffect(() => {
     if (!key || !due) return;
-    const { before, after, threats, line, judged, review } = latest.current;
-    if (!before || !line || judged[key]) return;
+    const { branch, before, after, threats, line, judged, review } = latest.current;
+    if ((!branch && !before) || !line || judged[key]) return;
     const k = line.cursor;
     const req: JudgeMoveRequest = {
       from_ply: line.fromPly,
       moves: line.moves.slice(0, k).map((m) => m.uci),
-      before: before.lines.map(judgeLine),
+      before: branch ?? before!.lines.map(judgeLine),
       after: after?.lines[0] ? judgeLine(after.lines[0]) : undefined,
       previous_ep_lost: k > 1 ? judged[keyOf(reviewId, line.fromPly, line.moves.slice(0, k - 1))]?.judgement.ep_lost : undefined,
       threats: judgeThreats(threats),

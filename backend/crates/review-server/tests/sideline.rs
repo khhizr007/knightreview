@@ -214,6 +214,161 @@ async fn with_a_key_book_sidelines_are_book_as_in_the_review() {
     }
 }
 
+/// Lines the browser might send: one line, `pv`, scored `cp` for White.
+fn browser_line(cp: i32, pv: &[&str]) -> Vec<EngineLine> {
+    vec![EngineLine {
+        rank: 1,
+        eval: Eval::Cp { cp },
+        depth: 8,
+        pv: pv.iter().map(|m| (*m).to_owned()).collect(),
+    }]
+}
+
+/// The review's engine lines of game position `i` (the one game move `i + 1` was played from).
+fn review_lines(r: &ReviewResult, i: usize) -> Vec<EngineLine> {
+    let p = &r.plies[i];
+    p.lines
+        .iter()
+        .zip(p.line_pvs.clone().expect("the review keeps its full lines"))
+        .map(|(l, pv)| EngineLine {
+            rank: l.rank as u8,
+            eval: l.eval,
+            depth: l.depth,
+            pv,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_first_sideline_move_is_judged_on_the_reviews_own_lines() {
+    let openings = common::openings();
+    let mut weighed = 0;
+    for fixture in FIXTURES {
+        let r = review(fixture).await;
+        for (i, ply) in r.plies.iter().enumerate() {
+            for (rank, line) in review_lines(&r, i).iter().enumerate() {
+                let uci = &line.pv[0];
+                if *uci == ply.uci {
+                    continue;
+                }
+                let at = format!("{fixture} ply {} line {}", ply.ply, rank + 1);
+                let moves = std::slice::from_ref(uci);
+                let ask = |before: Vec<EngineLine>| SidelineMove {
+                    from_ply: i as u32,
+                    moves,
+                    before,
+                    after: None,
+                    previous_ep_lost: None,
+                    threats: SidelineThreats::default(),
+                };
+                let honest = judge_sideline(&r, &openings, &ask(review_lines(&r, i)))
+                    .unwrap_or_else(|e| panic!("{at}: {e}"));
+                // What the browser sends does not matter: its quick search may call another move
+                // best, or send nothing at all.
+                let other = r.plies[i].uci.as_str();
+                for before in [browser_line(9_000, &[other]), Vec::new()] {
+                    let j = judge_sideline(&r, &openings, &ask(before)).unwrap();
+                    assert_eq!(j.classification, honest.classification, "{at}");
+                    assert!((j.ep_lost - honest.ep_lost).abs() < 1e-12, "{at}");
+                    assert_eq!(j.best_move, honest.best_move, "{at}");
+                    assert_eq!(j.coach, honest.coach, "{at}");
+                }
+                // The review's best move is the best move, as the review shows it.
+                assert_eq!(honest.best_move, ply.best_move, "{at}");
+                assert_eq!(honest.played_is_best, rank == 0, "{at}");
+                if rank == 0 {
+                    assert_eq!(honest.ep_lost, 0.0, "{at}");
+                }
+                weighed += 1;
+            }
+        }
+    }
+    assert!(
+        weighed > 200,
+        "only {weighed} moves of the review's lines judged"
+    );
+}
+
+#[tokio::test]
+async fn a_game_move_asked_without_lines_is_judged_as_the_review_judged_it() {
+    let openings = common::openings();
+    for fixture in FIXTURES {
+        let r = review(fixture).await;
+        let last = r.plies.len() - 1;
+        for (i, ply) in r.plies.iter().enumerate() {
+            let full = as_sideline(&r, i).await;
+            // Only the final move needs the position after it: the review has no move after it.
+            let after = if i == last { full.after.clone() } else { None };
+            let bare = SidelineMove {
+                before: Vec::new(),
+                after,
+                ..full
+            };
+            let j = judge_sideline(&r, &openings, &bare)
+                .unwrap_or_else(|e| panic!("{fixture} ply {}: {e}", ply.ply));
+            let at = format!("{fixture} ply {} {}", ply.ply, ply.san);
+            assert_eq!(j.classification, ply.classification, "{at}");
+            assert_eq!(j.rule, ply.rule, "{at}");
+            assert!((j.ep_lost - ply.ep_lost).abs() < 1e-12, "{at}");
+            assert_eq!(j.best_move, ply.best_move, "{at}");
+            assert_eq!(j.explanation, ply.explanation, "{at}");
+            assert_eq!(j.coach, ply.coach, "{at}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_new_first_move_is_measured_against_the_reviews_best_move() {
+    let openings = common::openings();
+    let r = review("opera_game.pgn").await;
+    // After 1. e4 e5 2. Nf3, 2... Nc6 is neither the game's move nor one of the review's lines.
+    let i = 3;
+    let uci = "b8c6".to_owned();
+    assert!(review_lines(&r, i).iter().all(|l| l.pv[0] != uci) && r.plies[i].uci != uci);
+    let start = position(&r, &r.plies[i].fen_before);
+    let mut after = start.clone();
+    after.play_unchecked(board::parse_uci(&start, &uci).unwrap());
+    let req = SidelineMove {
+        from_ply: i as u32,
+        moves: std::slice::from_ref(&uci),
+        // The browser's quick search calls it best; the review's lines say otherwise.
+        before: browser_line(300, &["b8c6", "f1b5"]),
+        after: lines(&r, &board::fen(&after)).await.into_iter().next(),
+        previous_ep_lost: None,
+        threats: SidelineThreats::default(),
+    };
+    let j = judge_sideline(&r, &openings, &req).unwrap();
+    assert!(!j.played_is_best);
+    assert_eq!(j.best_move, r.plies[i].best_move);
+    assert!((j.ep_before - r.plies[i].ep_before).abs() < 1e-12);
+}
+
+#[tokio::test]
+async fn a_review_stored_without_its_full_lines_judges_on_the_lines_it_shows() {
+    let openings = common::openings();
+    let mut r = review("opera_game.pgn").await;
+    for p in &mut r.plies {
+        p.line_pvs = None;
+    }
+    let i = 5;
+    let best = r.plies[i].lines[0].moves[0].uci.clone();
+    let j = judge_sideline(
+        &r,
+        &openings,
+        &SidelineMove {
+            from_ply: i as u32,
+            moves: std::slice::from_ref(&best),
+            before: Vec::new(),
+            after: None,
+            previous_ep_lost: None,
+            threats: SidelineThreats::default(),
+        },
+    )
+    .unwrap();
+    assert!(j.played_is_best);
+    assert_eq!(j.best_move, r.plies[i].best_move);
+}
+
 #[tokio::test]
 async fn a_later_sideline_move_uses_the_previous_sideline_moves_loss() {
     let openings = common::openings();
@@ -228,6 +383,10 @@ async fn a_later_sideline_move_uses_the_previous_sideline_moves_loss() {
             pv: pv.iter().map(|m| (*m).to_owned()).collect(),
         }]
     };
+    let start = position(&r, &r.plies[3].fen_before);
+    let mut after_nc6 = start.clone();
+    after_nc6.play_unchecked(board::parse_uci(&start, &moves[0]).unwrap());
+    // The first move is played from a game position: judged on the review's lines there.
     let first = judge_sideline(
         &r,
         &openings,
@@ -235,13 +394,13 @@ async fn a_later_sideline_move_uses_the_previous_sideline_moves_loss() {
             from_ply: 3,
             moves: &moves[..1],
             before: before(30, &["b8c6", "f1b5"]),
-            after: None,
+            after: lines(&r, &board::fen(&after_nc6)).await.into_iter().next(),
             previous_ep_lost: None,
             threats: SidelineThreats::default(),
         },
     )
     .unwrap();
-    assert!(first.played_is_best);
+    assert_eq!(first.best_move, r.plies[3].best_move);
     let second = judge_sideline(
         &r,
         &openings,
@@ -286,19 +445,47 @@ async fn bad_sidelines_are_refused() {
         }),
         JudgeError::BadLength
     );
+    // A first move needs no lines from the browser: the review's are used...
+    assert!(
+        judge_sideline(
+            &r,
+            &openings,
+            &SidelineMove {
+                before: Vec::new(),
+                ..as_sideline(&r, 2).await
+            }
+        )
+        .is_ok()
+    );
+    // ...but a later one does, and they must be the position's.
+    let two = [r.plies[2].uci.clone(), r.plies[3].uci.clone()];
+    let later = SidelineMove {
+        moves: &two,
+        ..as_sideline(&r, 3).await
+    };
+    let later = SidelineMove {
+        from_ply: 2,
+        ..later
+    };
+    assert!(judge_sideline(&r, &openings, &later).is_ok());
     assert_eq!(
         err(SidelineMove {
             before: Vec::new(),
-            ..as_sideline(&r, 2).await
+            ..later
         }),
         JudgeError::BadLines
     );
-    let mut wrong = as_sideline(&r, 2).await.before;
+    let later = SidelineMove {
+        from_ply: 2,
+        moves: &two,
+        ..as_sideline(&r, 3).await
+    };
+    let mut wrong = later.before.clone();
     wrong[0].pv = vec!["a1a8".into()];
     assert_eq!(
         err(SidelineMove {
             before: wrong,
-            ..as_sideline(&r, 2).await
+            ..later
         }),
         JudgeError::BadLines
     );

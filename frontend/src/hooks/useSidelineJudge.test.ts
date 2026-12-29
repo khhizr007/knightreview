@@ -4,8 +4,8 @@ import type { ReviewResult } from "../api/generated/ReviewResult";
 import type { SidelineJudgement } from "../api/generated/SidelineJudgement";
 import type { Analysis } from "../lib/engine/controller";
 import type { Sideline } from "../lib/explore";
-import { JUDGE_DEPTH, type LiveEngine, type Threats } from "./useLiveEngine";
-import { reviewForJudge, useSidelineJudge } from "./useSidelineJudge";
+import { BRANCH_JUDGE_DEPTH, JUDGE_DEPTH, type LiveEngine, type Threats } from "./useLiveEngine";
+import { branchLines, reviewForJudge, useSidelineJudge } from "./useSidelineJudge";
 
 const judgeMove = vi.fn();
 const judgeWithReview = vi.fn();
@@ -57,10 +57,26 @@ const engine = (prior: number, shown: number, threatsReady = true): LiveEngine =
   prior: analysis("before", prior),
   threats: THREATS,
   threatsReady,
+  judgeDepth: JUDGE_DEPTH,
   target: 18,
   finished: false,
   deeper: null,
 });
+/** The live engine for a sideline's first move: the position before it is the review's, not searched. */
+const branchEngine = (shown: number): LiveEngine => ({ ...engine(0, shown), prior: null, judgeDepth: BRANCH_JUDGE_DEPTH });
+/** ...and for one of the review's own lines there: nothing is searched before it is judged. */
+const weighedEngine = (): LiveEngine => ({ ...engine(0, 0), prior: null, analysis: null, judgeDepth: 0 });
+
+// A review whose position at ply 4 (where the sideline branches) has the review's own lines.
+const ref = (uci: string) => ({ san: uci, uci, fen: `fen-${uci}` });
+const BRANCH_LINES = [
+  { rank: 1, eval: { kind: "cp", cp: -35 }, depth: 17, moves: [ref("c7c5"), ref("g1f3")] },
+  { rank: 2, eval: { kind: "cp", cp: -10 }, depth: 17, moves: [ref("e7e5"), ref("g1f3")] },
+];
+const WITH_LINES = {
+  ...REVIEW,
+  plies: REVIEW.plies.map((p, i) => (i === 4 ? { ...p, lines: BRANCH_LINES, line_pvs: [["c7c5", "g1f3", "b8c6"], ["e7e5"]] } : p)),
+} as unknown as ReviewResult;
 const judgement = (classification: SidelineJudgement["classification"], ep_lost: number): SidelineJudgement => ({
   classification,
   miss_kind: null,
@@ -172,11 +188,73 @@ describe("useSidelineJudge", () => {
     await waitFor(() => expect(result.current.unavailable).toBe(true));
   });
 
-  it("sends only the game up to the branch, without the moves' lines and notes", () => {
-    const cut = reviewForJudge(REVIEW, 4);
-    expect(cut.plies).toHaveLength(4);
-    expect(cut.plies[0]).toMatchObject({ uci: "e2e4", lines: [], explanation: [], coach: { sentences: [], show_lines: [], events: [] } });
+  it("sends the game up to the branch without the moves' lines and notes, and the branch's lines", () => {
+    const cut = reviewForJudge(WITH_LINES, 4);
+    expect(cut.plies).toHaveLength(5);
+    for (const p of cut.plies.slice(0, 4)) {
+      expect(p).toMatchObject({ uci: "e2e4", lines: [], explanation: [], coach: { sentences: [], show_lines: [], events: [] } });
+    }
+    // The branch's lines (and the full lines kept behind them) are what a first move is judged on.
+    expect(cut.plies[4]).toMatchObject({ lines: BRANCH_LINES, explanation: [], coach: { sentences: [], show_lines: [], events: [] } });
+    expect((cut.plies[4] as unknown as { line_pvs: unknown }).line_pvs).toEqual([["c7c5", "g1f3", "b8c6"], ["e7e5"]]);
     expect(cut.game).toBe(REVIEW.game);
-    expect(REVIEW.plies[0]!.lines).toHaveLength(1);
+    expect(WITH_LINES.plies[0]!.lines).toHaveLength(1);
+    // A branch at the end of the game has no move after it.
+    expect(reviewForJudge(REVIEW, 6).plies).toHaveLength(6);
+  });
+
+  it("reads the review's lines of a branch only when the review has them", () => {
+    expect(branchLines(WITH_LINES, 4)).toEqual([
+      { eval: { kind: "cp", cp: -35 }, depth: 17, pv: ["c7c5", "g1f3"] },
+      { eval: { kind: "cp", cp: -10 }, depth: 17, pv: ["e7e5", "g1f3"] },
+    ]);
+    // Lines without moves, and the final position, have none to judge on.
+    expect(branchLines(REVIEW, 4)).toBeNull();
+    expect(branchLines(WITH_LINES, 6)).toBeNull();
+  });
+
+  it("judges the review's own move from a branch at once, on the review's lines", async () => {
+    // 4... c7c5 is the review's best move there: the review weighed it, so no search is waited for.
+    judgeMove.mockResolvedValueOnce(judgement("best", 0));
+    const { result } = renderHook(() => useSidelineJudge("r1", WITH_LINES, line, weighedEngine(), false));
+    await waitFor(() => expect(result.current.judgedOf(4, [mv("c7c5")])?.judgement.classification).toBe("best"));
+    const sent = judgeMove.mock.calls[0]![1];
+    expect(sent).toMatchObject({ from_ply: 4, moves: ["c7c5"], before: branchLines(WITH_LINES, 4) });
+    expect(sent.after).toBeUndefined();
+  });
+
+  it("judges a new first move against the review's lines once the position after it is searched", async () => {
+    judgeMove.mockResolvedValueOnce(judgement("inaccuracy", 0.07));
+    const free: Sideline = { fromPly: 4, moves: [mv("d7d5")], cursor: 1 };
+    const { result, rerender } = renderHook(({ live }) => useSidelineJudge("r1", WITH_LINES, free, live, false), {
+      initialProps: { live: branchEngine(BRANCH_JUDGE_DEPTH - 1) },
+    });
+    // The position after the move must reach the branch judging depth first.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(judgeMove).not.toHaveBeenCalled();
+
+    rerender({ live: branchEngine(BRANCH_JUDGE_DEPTH) });
+    await waitFor(() => expect(result.current.judgedOf(4, [mv("d7d5")])?.judgement.classification).toBe("inaccuracy"));
+    expect(judgeMove).toHaveBeenCalledWith(
+      "r1",
+      expect.objectContaining({
+        from_ply: 4,
+        moves: ["d7d5"],
+        before: branchLines(WITH_LINES, 4),
+        after: { ...LINE, depth: BRANCH_JUDGE_DEPTH },
+      }),
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("judges a later sideline move on the live search of the position before it", async () => {
+    judgeMove.mockResolvedValueOnce(judgement("best", 0)).mockResolvedValueOnce(judgement("good", 0.03));
+    const { result, rerender } = renderHook(({ l, live }) => useSidelineJudge("r1", WITH_LINES, l, live, false), {
+      initialProps: { l: line, live: weighedEngine() },
+    });
+    await waitFor(() => expect(result.current.judgedOf(4, [mv("c7c5")])).toBeDefined());
+    rerender({ l: { ...line, cursor: 2 }, live: engine(JUDGE_DEPTH, JUDGE_DEPTH) });
+    await waitFor(() => expect(result.current.judgedOf(4, [mv("c7c5"), mv("g1f3")])?.judgement.classification).toBe("good"));
+    expect(judgeMove.mock.calls[1]![1]).toMatchObject({ moves: ["c7c5", "g1f3"], before: [{ ...LINE, depth: JUDGE_DEPTH }] });
   });
 });

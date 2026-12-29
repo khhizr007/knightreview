@@ -1,7 +1,8 @@
 //! Classifying a move the reader plays in a sideline (docs/explore-mode.md §5.5). The review's own
-//! rules (`facts::judge_move`) run on engine lines the browser sends; the game's context (rating,
-//! repetitions, phase, book, the previous move's loss) comes from the stored review. No engine
-//! search is made here.
+//! rules (`facts::judge_move`) run on engine lines: for a sideline's first move, the review's own
+//! search of the game position it is played from, else the lines the browser sends. The game's
+//! context (rating, repetitions, phase, book, the previous move's loss) comes from the stored
+//! review. No engine search is made here.
 
 use std::collections::HashMap;
 
@@ -14,7 +15,7 @@ use ts_rs::TS;
 
 use super::facts::{CoachContext, MoveInput, PreviousMoves, coach_note, judge_move};
 use super::model::{MoveRef, ReviewResult};
-use super::{explain, to_san_line};
+use super::{eval_after_first_move, explain, to_san_line};
 use crate::board::{self, side};
 use crate::coach::CoachNote;
 use crate::engine::EngineLine;
@@ -29,10 +30,12 @@ pub struct SidelineMove<'a> {
     pub from_ply: u32,
     /// The sideline's moves (UCI) up to and including the move judged.
     pub moves: &'a [String],
-    /// Engine lines of the position before the judged move, best first.
+    /// Engine lines of the position before the judged move, best first. For a first sideline
+    /// move the review's own lines of that game position take their place (it may be empty then).
     pub before: Vec<EngineLine>,
     /// Best line of the position after it (needed unless the move is one of `before`'s lines, or
-    /// the game is over after it).
+    /// the game is over after it). For a first sideline move the review searched (the game move,
+    /// or one of its lines), the review's continuation takes its place.
     pub after: Option<EngineLine>,
     /// Expected points the opponent lost on the previous sideline move; for the first sideline
     /// move the game's previous move is used.
@@ -94,6 +97,49 @@ pub enum JudgeError {
     MissingAfter,
     #[error("the review's game could not be replayed")]
     Replay,
+}
+
+/// The review's engine lines of game position `ply` (the one game move `ply + 1` was played from),
+/// best first: the full lines where the review kept them, else their displayed moves. None when
+/// the review has no lines there or one does not start with a legal move of `pos`.
+fn review_lines(review: &ReviewResult, ply: usize, pos: &Chess) -> Option<Vec<EngineLine>> {
+    let p = review.plies.get(ply)?;
+    let full = p.line_pvs.as_ref().filter(|pvs| pvs.len() == p.lines.len());
+    let lines: Vec<EngineLine> = p
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(k, l)| {
+            let shown: Vec<String> = l.moves.iter().map(|m| m.uci.clone()).collect();
+            let pv = full
+                .and_then(|pvs| pvs.get(k))
+                .filter(|pv| pv.first() == shown.first())
+                .cloned()
+                .unwrap_or(shown);
+            EngineLine {
+                rank: u8::try_from(l.rank).unwrap_or(u8::MAX),
+                eval: l.eval,
+                depth: l.depth,
+                pv,
+            }
+        })
+        .collect();
+    let legal = |l: &EngineLine| {
+        l.pv.first()
+            .is_some_and(|m| board::parse_uci(pos, m).is_some())
+    };
+    (!lines.is_empty() && lines.iter().all(legal)).then_some(lines)
+}
+
+/// The rest of `line` after its first move, as a search of the position that move reaches would
+/// report it (a mate the mover gives is one move shorter from there). None for a one-move line.
+fn rest_of_line(line: &EngineLine, mover: Side) -> Option<EngineLine> {
+    (line.pv.len() > 1).then(|| EngineLine {
+        rank: 1,
+        eval: eval_after_first_move(line, mover),
+        depth: line.depth,
+        pv: line.pv[1..].to_vec(),
+    })
 }
 
 /// Classifies the last move of a sideline with the review's rules.
@@ -160,8 +206,19 @@ pub fn judge_sideline(
         phase_after = phase_after.max(board::raw_phase(pos.board(), ply as u32));
     }
 
+    let uci = &request.moves[request.moves.len() - 1];
+    let mover = side(before.turn());
+    // A first sideline move is played from a game position the review searched in full. Its
+    // lines there are the review's: a move the review already weighed gets the review's grade, and
+    // any other is measured against the move the review calls best. The browser's quicker search
+    // is used only where the review has none (later sideline moves).
+    let review_before = (i == from)
+        .then(|| review_lines(review, from, before))
+        .flatten();
+    let lines = review_before
+        .as_deref()
+        .unwrap_or(request.before.as_slice());
     // The lines must be the position's: each starts with a legal move.
-    let lines = request.before.as_slice();
     if lines.is_empty()
         || lines.iter().any(|l| {
             l.pv.first()
@@ -170,8 +227,28 @@ pub fn judge_sideline(
     {
         return Err(JudgeError::BadLines);
     }
-    let uci = &request.moves[request.moves.len() - 1];
     let in_lines = lines.iter().any(|l| l.pv.first() == Some(uci));
+    // What follows the move, from the review's search where it made one: after the game's own
+    // move, its search of the next position; after another of its lines, the rest of that line.
+    // Otherwise the browser's search of the position after the move.
+    let review_after: Vec<EngineLine> = match &review_before {
+        Some(_) if review.plies.get(from).is_some_and(|p| p.uci == *uci) => {
+            review_lines(review, from + 1, after).unwrap_or_default()
+        }
+        Some(own) => own
+            .iter()
+            .find(|l| l.pv.first() == Some(uci))
+            .and_then(|l| rest_of_line(l, mover))
+            .into_iter()
+            .collect(),
+        None => Vec::new(),
+    };
+    let after_lines = if review_after.is_empty() {
+        request.after.as_slice()
+    } else {
+        review_after.as_slice()
+    };
+    let after_line = after_lines.first();
     let eval_after = if after.legal_moves().is_empty() {
         if after.is_checkmate() {
             Eval::Mate {
@@ -181,7 +258,7 @@ pub fn judge_sideline(
         } else {
             Eval::DRAW
         }
-    } else if let Some(line) = &request.after {
+    } else if let Some(line) = after_line {
         line.eval
     } else if in_lines {
         // Unused: the move's own line from `before` scores it.
@@ -207,7 +284,6 @@ pub fn judge_sideline(
     // Game moves are known from the review. Earlier sideline moves are not: the opponent's is graded
     // from its loss alone, and the positions before it have no score here.
     let game_ply = |k: usize| (k < from).then(|| &review.plies[k]);
-    let mover = side(before.turn());
     let previous_moves = PreviousMoves {
         opponent_erred: match i.checked_sub(1) {
             Some(k) if k < from => {
@@ -275,8 +351,8 @@ pub fn judge_sideline(
         eval_before: lines[0].eval,
         before_is_draw: draws[i],
         eval_after,
-        after_line: request.after.as_ref(),
-        after_lines: request.after.as_slice(),
+        after_line,
+        after_lines,
         next_uci: None,
         next_eval: None,
         next_pv: &[],

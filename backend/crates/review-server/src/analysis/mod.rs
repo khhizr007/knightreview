@@ -858,6 +858,7 @@ fn build_review(
             clock_ms: parsed.clock_ms,
             great_tag: Some(carried[i].great_tag),
             wins_material_event: Some(wins_events[i]),
+            line_pvs: Some(lines.iter().map(|l| l.pv.clone()).collect()),
         };
         outcomes.push(MoveOutcome {
             scored: ScoredMove {
