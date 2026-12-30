@@ -10,7 +10,7 @@ import type { ReviewResult } from "../api/generated/ReviewResult";
 import type { Sentence } from "../api/generated/Sentence";
 import type { Side } from "../api/generated/Side";
 import { useLiveEngine } from "./useLiveEngine";
-import { useSidelineJudge } from "./useSidelineJudge";
+import { branchLines, useSidelineJudge } from "./useSidelineJudge";
 import { canPlay, ending, legalTargets, lineMoves, needsPromotion, playMove, type Ending, type PlayedMove, type PromotionPiece } from "../lib/chess";
 import { clocksAt } from "../lib/clock";
 import { LEARNABLE, coachMessage, coachMood, moveArrows, playerName } from "../lib/coach";
@@ -240,12 +240,18 @@ export function useReviewController({ review, reviewId, initialPly = null, syncU
         : null,
     [shownMove, review.config.coach.threat_search_depth, review.config.coach.best_threat_search],
   );
+  // A sideline's first move is judged on the review's lines of the game position it is played
+  // from, so the browser does not search that position, and the coach's best move is the review's.
+  const branch = sideline && sideline.cursor === 1 ? branchLines(review, sideline.fromPly) : null;
+  const known =
+    branch && shownMove ? { best: branch[0]!.pv[0]!, weighed: branch.some((l) => l.pv[0] === shownMove.uci) } : null;
   const live = useLiveEngine(
     shownMove && !shownOver ? shownMove.fen : null,
     shownFrom,
     review,
     review.game.chess960,
     coachSearches,
+    known,
   );
   const liveLines = live.analysis?.lines ?? [];
   const { judgedOf, unavailable: judgeUnavailable } = useSidelineJudge(reviewId, review, sideline, live, shownOver);

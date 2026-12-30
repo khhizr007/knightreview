@@ -14,6 +14,24 @@ export const DEEPER_DEPTHS = [20, 22];
  * use this depth too when the review's is deeper.
  */
 export const JUDGE_DEPTH = 8;
+/**
+ * Depth the position after a sideline's first move is searched to before the move is judged, when
+ * the move is not one of the review's lines. The move is played from a game position the review
+ * searched in full, so the server judges it against the review's lines there and the browser
+ * searches only the position after it. Measured on 3,187 such moves in 25 games, against the two
+ * `JUDGE_DEPTH` searches this replaces: fewer nodes (median 7,600 against 14,900, mean 12,600
+ * against 17,900, 90th percentile 29,000 against 35,100), and the review's engine gives the same
+ * grade more often (74% against 70%). Depth 10 agrees a point more but costs more than before.
+ */
+export const BRANCH_JUDGE_DEPTH = 9;
+
+/** The review's search of the position a sideline's first move is played from (a game position). */
+export interface KnownBranch {
+  /** The review's best move there (UCI). */
+  best: string;
+  /** The move shown is one of the review's lines there, so the review's search alone judges it. */
+  weighed: boolean;
+}
 /** Below this speed (about half the browser speed measured in Phase 0) the device counts as slow. */
 const SLOW_NPS = 150_000;
 /** The speed is judged once a search reaches this depth. */
@@ -63,6 +81,8 @@ export interface LiveEngine {
   threats: Threats;
   /** Every threat search that applies has reached its depth. */
   threatsReady: boolean;
+  /** Depth the searches the move is judged on must reach. */
+  judgeDepth: number;
   /** Depth the search stops at. */
   target: number;
   /** The shown position has been searched to `target`. */
@@ -71,21 +91,24 @@ export interface LiveEngine {
   deeper: (() => void) | null;
 }
 
-type Results = Record<string, Analysis>;
+/** Search results by MultiPV and position (`keyOf`). */
+export type Results = Record<string, Analysis>;
 
 const keyOf = (fen: string, multipv: number) => `${multipv} ${fen}`;
 
 /**
  * The threat-search positions for the shown move: after it (unless the game is over there), before
- * it, and after the best move from before when that is not the played move. The best move is read
- * from the latest result for `prior`, so it follows the search.
+ * it, and after the best move from before when that is not the played move. The best move is the
+ * review's when it searched `prior` (`knownBest`), else read from the latest result for `prior`, so
+ * it follows the search.
  */
-function threatPositions(
+export function threatPositions(
   fen: string | null,
   prior: string | null,
   results: Results,
   coach: CoachSearches | null,
   chess960: boolean,
+  knownBest: string | null = null,
 ): { after?: string; before?: string; best?: string } {
   if (!coach || coach.depth <= 0 || !prior) return {};
   const out: { after?: string; before?: string; best?: string } = {};
@@ -93,7 +116,7 @@ function threatPositions(
   if (after) out.after = after;
   const before = nullMoveFen(prior);
   if (before) out.before = before;
-  const best = results[keyOf(prior, LINES)]?.lines[0]?.pv[0];
+  const best = knownBest ?? results[keyOf(prior, LINES)]?.lines[0]?.pv[0];
   if (coach.best && best && best !== coach.playedUci) {
     const played = lineMoves(prior, [best], 1, chess960)[0];
     const bestNull = played ? nullMoveFen(played.fen) : null;
@@ -102,7 +125,36 @@ function threatPositions(
   return out;
 }
 
-type Step = { kind: "position"; fen: string; depth: number; multipv: number } | { kind: "threats" };
+export type Step = { kind: "position"; fen: string; depth: number; multipv: number } | { kind: "threats" };
+
+/** Depth the searches a move is judged on must reach before it is judged (0: none is needed). */
+export function judgeDepthFor(known: KnownBranch | null): number {
+  if (!known) return JUDGE_DEPTH;
+  return known.weighed ? 0 : BRANCH_JUDGE_DEPTH;
+}
+
+/**
+ * The searches, in order: what the move is judged on and the threat searches, then the shown
+ * position alone to `target` (the eval bar and lines). A later sideline move is judged on both
+ * positions at `JUDGE_DEPTH`; a first one on the review's lines of its branch, plus the shown
+ * position at `BRANCH_JUDGE_DEPTH` unless the move is one of those lines.
+ */
+export function searchPlan(
+  fen: string | null,
+  prior: string | null,
+  target: number,
+  threatDepth: number,
+  known: KnownBranch | null,
+): Step[] {
+  const pos = (at: string, depth: number): Step => ({ kind: "position", fen: at, depth, multipv: LINES });
+  const steps: Step[] = [];
+  const judgeDepth = judgeDepthFor(known);
+  if (fen && judgeDepth > 0) steps.push(pos(fen, judgeDepth));
+  if (prior && !known) steps.push(pos(prior, JUDGE_DEPTH));
+  if (prior && threatDepth > 0) steps.push({ kind: "threats" });
+  if (fen) steps.push(pos(fen, target));
+  return steps;
+}
 
 /**
  * Live analysis in the browser of `fen` (a sideline position) and of `prior` (the position before
@@ -111,6 +163,11 @@ type Step = { kind: "position"; fen: string; depth: number; multipv: number } | 
  * threat searches made first, so the move is judged at once; then the shown position alone deepens to
  * the depth limit for the eval bar and lines. The worker starts on first use, so a reader who never
  * explores downloads nothing. `game` identifies the game: a new one clears the engine's memory.
+ *
+ * `known` is the review's search of `prior` when `prior` is a game position (the move shown is a
+ * sideline's first): the move is then judged on the review's lines, so `prior` is not searched, the
+ * best-move threat search follows the review's best move, and the shown position is searched to
+ * `BRANCH_JUDGE_DEPTH` first only when the move is not one of the review's lines.
  */
 export function useLiveEngine(
   fen: string | null,
@@ -118,6 +175,7 @@ export function useLiveEngine(
   game: object,
   chess960: boolean,
   coach: CoachSearches | null = null,
+  known: KnownBranch | null = null,
 ): LiveEngine {
   const controller = useRef<EngineController | null>(null);
   const [status, setStatus] = useState<LiveEngine["status"]>("idle");
@@ -161,17 +219,11 @@ export function useLiveEngine(
 
   useEffect(() => () => controller.current?.dispose(), []);
 
-  // The searches, in order: both positions to the shallow judging depth and the threat searches
-  // (enough to judge the move), then the shown position alone to the limit (the eval bar and lines).
-  const plan = useMemo(() => {
-    const pos = (at: string, depth: number): Step => ({ kind: "position", fen: at, depth, multipv: LINES });
-    const steps: Step[] = [];
-    if (fen) steps.push(pos(fen, JUDGE_DEPTH));
-    if (prior) steps.push(pos(prior, JUDGE_DEPTH));
-    if (prior && threatDepth > 0) steps.push({ kind: "threats" });
-    if (fen) steps.push(pos(fen, target));
-    return steps;
-  }, [fen, prior, target, threatDepth]);
+  const knownBest = known?.best ?? null;
+  const weighed = known?.weighed ?? false;
+  const knownBranch = useMemo(() => (knownBest ? { best: knownBest, weighed } : null), [knownBest, weighed]);
+  const judgeDepth = judgeDepthFor(knownBranch);
+  const plan = useMemo(() => searchPlan(fen, prior, target, threatDepth, knownBranch), [fen, prior, target, threatDepth, knownBranch]);
 
   useEffect(() => {
     if (plan.length === 0 || !visible) {
@@ -184,7 +236,7 @@ export function useLiveEngine(
       const step = queue.shift();
       if (cancelled || !step) return;
       if (step.kind === "threats") {
-        const at = threatPositions(fen, prior, latest.current, { playedUci, depth: threatDepth, best: bestThreat }, chess960);
+        const at = threatPositions(fen, prior, latest.current, { playedUci, depth: threatDepth, best: bestThreat }, chess960, knownBest);
         const fens = [...new Set([at.after, at.before, at.best].filter((f): f is string => !!f))];
         queue.unshift(...fens.map((f): Step => ({ kind: "position", fen: f, depth: threatDepth, multipv: 1 })));
         return next();
@@ -211,7 +263,7 @@ export function useLiveEngine(
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [plan, visible, engine, fen, prior, playedUci, threatDepth, bestThreat, chess960]);
+  }, [plan, visible, engine, fen, prior, playedUci, threatDepth, bestThreat, chess960, knownBest]);
 
   const atDepth = (at: string | null, multipv: number, depth: number) => {
     const a = at ? results[keyOf(at, multipv)] : undefined;
@@ -221,7 +273,7 @@ export function useLiveEngine(
   const priorAnalysis = prior ? (results[keyOf(prior, LINES)] ?? null) : null;
   const finished = atDepth(fen, LINES, target);
 
-  const positions = threatPositions(fen, prior, results, coach && { ...coach, depth: threatDepth }, chess960);
+  const positions = threatPositions(fen, prior, results, coach && { ...coach, depth: threatDepth }, chess960, knownBest);
   const threats: Threats = {};
   for (const kind of ["after", "before", "best"] as const) {
     const at = positions[kind];
@@ -231,5 +283,5 @@ export function useLiveEngine(
 
   const deeper =
     fen && finished && step < DEEPER_DEPTHS.length ? () => setExtra({ fen, step: step + 1 }) : null;
-  return { status, error, analysis, prior: priorAnalysis, threats, threatsReady, target, finished, deeper };
+  return { status, error, analysis, prior: priorAnalysis, threats, threatsReady, judgeDepth, target, finished, deeper };
 }

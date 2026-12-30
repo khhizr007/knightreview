@@ -97,8 +97,9 @@ export function reviewStorage(): { count: number; bytes: number } {
   return { count: all.length, bytes: all.reduce((n, s) => n + (s.bytes ?? 0), 0) };
 }
 
-/* A review is kept gzipped: a 35-move game's review is about 350 kB of JSON and about 40 kB
- * gzipped, so a thousand reviews take some 40 MB. Reviews are kept until the app is removed. */
+/* A review is kept gzipped: a 35-move game's review is about 370 kB of JSON and about 45 kB
+ * gzipped (with the full engine lines kept for explored moves), so a thousand reviews take some
+ * 45 MB. Reviews are kept until the app is removed. */
 
 /** A gzipped review as stored. Plain objects are reviews saved before compression. */
 interface Packed {

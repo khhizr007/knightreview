@@ -238,15 +238,22 @@ React (src/api/client.ts)
 - Finished reviews: on the phone (IndexedDB), gzipped, kept until the user deletes them (Settings →
   Saved reviews shows how many and their size). A review is about 350 kB of JSON and 40 to 45 kB
   gzipped (measured on five real 14- to 37-move games: 21 to 47 kB), so 1,000 reviews take about 45 MB.
-  The app asks the WebView to keep its storage (`navigator.storage.persist()`); if the phone runs out of
-  space, the oldest tenth of the reviews make room for a new one.
+  The full engine lines a review keeps for grading explored moves (`line_pvs`) add about 12% to that
+  (five reviews of 18 to 40 moves: 26 to 49 kB gzipped without them, 29 to 55 kB with them), so
+  about 50 MB. The app asks the WebView to keep its storage (`navigator.storage.persist()`); if the
+  phone runs out of space, the oldest tenth of the reviews make room for a new one.
 - Explored moves are graded on the phone when it can. Otherwise the server grades them: it keeps a
   review for a day; after that, or when it cannot be reached, the app sends the review along with the
   move (`POST /api/judge`: the game up to the branch, without the moves' engine lines and notes, 6 kB at
-  the first move to about 80 kB at the end of a 37-move game), and nothing is stored. A server without
-  that endpoint leaves the move ungraded, with the engine's lines still shown.
+  the first move to about 80 kB at the end of a 37-move game, plus the review's lines of the branch
+  position, about 4 kB), and nothing is stored. A server without that endpoint leaves the move
+  ungraded, with the engine's lines still shown.
 - The phone's own server keeps a finished review for a day too, in the app's cache directory (at most
   20), as the server does; the app's saved copy in IndexedDB is the one that lasts.
+- On the phone or on the server, the first explored move from a game position is graded on the review's
+  own lines there, so the move the review recommends is graded Best, never against it. Later explored
+  moves are graded on the lines of the in-browser engine (Stockfish.js in the WebView) before and after
+  the move.
 - Network: Chess.com and Lichess public APIs for games and usernames, and `https://knightreview.online`
   for reviews when they run on the server. Requests go through Capacitor's native HTTP
   (`CapacitorHttp`), so the server needs no CORS change.
