@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# The review engine's JNI functions are found by these names (backend/crates/review-mobile/src/jni.rs).
+-keep class com.devianlabs.knightreview.offline.NativeReviews { native <methods>; }

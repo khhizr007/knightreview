@@ -1,5 +1,8 @@
 apply plugin: 'com.android.application'
 
+// Stockfish's networks for reviews on the phone (tools/stockfish/fetch.sh puts them here).
+def stockfishAssets = System.getenv('KR_STOCKFISH_ASSETS') ?: "$rootDir/../../backend/vendor/stockfish/assets"
+
 android {
     namespace = "com.devianlabs.knightreview"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -35,7 +38,38 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }
+    // Reviews on the phone (docs/mobile.md): the engine's networks are assets, stored uncompressed
+    // so the engine maps them straight from the APK (one copy on the phone, nothing unpacked), and
+    // the native library (tools/android/build-native.sh) stays uncompressed and page-aligned too.
+    sourceSets {
+        main {
+            assets.srcDirs += [stockfishAssets]
+        }
+    }
+    androidResources {
+        noCompress 'nnue'
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
 }
+
+// A release without the engine would quietly send every review to the server: refuse to build one.
+tasks.register('checkOfflineEngine') {
+    doLast {
+        def missing = []
+        ['nn-c288c895ea92.nnue', 'nn-37f18f62d772.nnue'].each { name ->
+            if (!new File(stockfishAssets, "stockfish/$name").isFile()) missing << "networks: $stockfishAssets/stockfish/$name (run tools/stockfish/fetch.sh)"
+        }
+        ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'].each { abi ->
+            if (!file("src/main/jniLibs/$abi/libreview_mobile.so").isFile()) missing << "library: src/main/jniLibs/$abi/libreview_mobile.so (run tools/android/build-native.sh)"
+        }
+        if (missing) throw new GradleException("The offline review engine is missing:\n  " + missing.join('\n  '))
+    }
+}
+tasks.matching { it.name in ['preReleaseBuild'] }.configureEach { dependsOn 'checkOfflineEngine' }
 
 repositories {
     flatDir{

@@ -50,8 +50,12 @@ function keyOf(reviewId: string, fromPly: number, moves: readonly PlayedMove[]):
 /** The judgement of the last of `moves`, explored from game ply `fromPly`, if it is known. */
 export type JudgedOf = (fromPly: number, moves: readonly PlayedMove[]) => Judged | undefined;
 
-/** Whether an error means the server does not have the review (it keeps one for a day). */
-const gone = (e: unknown) => e instanceof ApiError && e.status === 404;
+/**
+ * Whether an error means the review's server cannot judge against it: it no longer has the review
+ * (it keeps one for a day), or it cannot be reached (then the phone, when it can, judges the move
+ * with the review sent along).
+ */
+const gone = (e: unknown) => e instanceof ApiError && (e.status === 404 || e.status === 0);
 
 /**
  * Classifies the shown sideline move with the review's rules on the server, and gets the coach's

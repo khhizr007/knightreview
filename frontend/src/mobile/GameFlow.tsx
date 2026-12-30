@@ -1,7 +1,7 @@
-// One game's review: the saved one when the phone has it, else a fresh run on the server with its
-// progress, then the report and the move-by-move review.
+// One game's review: the saved one when the phone has it, else a fresh run (on the phone, or on the
+// server: src/platform/offline.ts) with its progress, then the report and the move-by-move review.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
+import { api, type Backend } from "../api/client";
 import type { GameSummary } from "../api/generated/GameSummary";
 import type { ReviewResult } from "../api/generated/ReviewResult";
 import type { Side } from "../api/generated/Side";
@@ -13,6 +13,7 @@ import { useReviewJob } from "../hooks/useReviewJob";
 import { materialFromFen } from "../lib/material";
 import type { OnlineGame } from "../lib/onlineGames";
 import { haptic } from "../platform/haptics";
+import { keepAwake } from "../platform/offline";
 import { gameKey, loadReview, reviewIndex, saveReview } from "../platform/storage";
 import { MobileReport } from "./MobileReport";
 import { MobileReview } from "./MobileReview";
@@ -36,15 +37,19 @@ export function GameFlow({ game }: { game: OnlineGame }) {
   const job = useReviewJob();
   const { start, reset, cancel } = job;
 
-  const run = useCallback(() => {
-    reset();
-    setPhase({ kind: "running" });
-    api
-      .parseGames(game.pgn)
-      .then((p) => setSummary(p.games[0]?.game ?? null))
-      .catch(() => {});
-    void start({ pgn: game.pgn, game_index: 0, strength: "standard", ...(game.userSide ? { player_side: game.userSide } : {}) });
-  }, [game, start, reset]);
+  /** Runs the review: on the phone when it can (Settings), or where `on` says. */
+  const run = useCallback(
+    (on?: Backend) => {
+      reset();
+      setPhase({ kind: "running" });
+      api
+        .parseGames(game.pgn)
+        .then((p) => setSummary(p.games[0]?.game ?? null))
+        .catch(() => {});
+      void start({ pgn: game.pgn, game_index: 0, strength: "standard", ...(game.userSide ? { player_side: game.userSide } : {}) }, on);
+    },
+    [game, start, reset],
+  );
 
   // Open the saved review, or run one.
   const opened = useRef(false);
@@ -70,12 +75,20 @@ export function GameFlow({ game }: { game: OnlineGame }) {
     } else if (view.kind === "cancelled") nav.back();
   }, [view, phase.kind, key, game.userSide, nav]);
 
-  // Leaving while the server works stops the run, so the engine is free for the next one.
+  // Leaving while the engine works stops the run, so the engine is free for the next one.
   const running = phase.kind === "running";
   useBackHandler(() => {
     if (view.kind === "running" || view.kind === "submitting") void cancel();
     return false;
   }, running);
+
+  // A review on the phone needs the phone awake: the screen stays on until it is done.
+  const onPhone = job.backend === "phone";
+  useEffect(() => {
+    if (!running || !onPhone) return;
+    keepAwake(true);
+    return () => keepAwake(false);
+  }, [running, onPhone]);
 
   if (phase.kind === "ready") {
     return <ReviewRoot key={phase.id} result={phase.result} id={phase.id} />;
@@ -90,8 +103,10 @@ export function GameFlow({ game }: { game: OnlineGame }) {
       queued={view.kind === "running" && view.status.state === "queued"}
       progress={progress}
       finishing={view.kind === "loading"}
+      onPhone={onPhone}
       onBack={() => nav.back()}
-      onRetry={run}
+      onRetry={() => run()}
+      onServer={onPhone && phase.kind === "error" ? () => run("server") : null}
     />
   );
 }
@@ -136,8 +151,10 @@ function ReviewProgress({
   queued,
   progress,
   finishing,
+  onPhone,
   onBack,
   onRetry,
+  onServer,
 }: {
   summary: GameSummary | null;
   game: OnlineGame;
@@ -145,8 +162,12 @@ function ReviewProgress({
   queued: boolean;
   progress: { done: number; total: number } | null;
   finishing: boolean;
+  /** The review runs on the phone, not the server. */
+  onPhone: boolean;
   onBack: () => void;
   onRetry: () => void;
+  /** Runs the review on the server instead (offered when it failed on the phone). */
+  onServer: (() => void) | null;
 }) {
   const share = finishing ? 1 : progress ? Math.min(1, progress.done / Math.max(1, progress.total)) : 0;
   const moves = summary?.moves ?? [];
@@ -213,7 +234,7 @@ function ReviewProgress({
                 Checked {progress.done} of {progress.total} positions.
               </p>
             ) : (
-              <p>Sending the game to the engine.</p>
+              <p>{onPhone ? "Starting the engine on your phone." : "Sending the game to the engine."}</p>
             )}
           </div>
           {!error && (
@@ -225,9 +246,16 @@ function ReviewProgress({
       </section>
       <footer className="m-review__dock m-review__dock--plain">
         {error ? (
-          <button type="button" className="m-btn m-btn--primary m-btn--block m-btn--big" onClick={onRetry}>
-            Try again
-          </button>
+          <>
+            <button type="button" className="m-btn m-btn--primary m-btn--block m-btn--big" onClick={onRetry}>
+              Try again
+            </button>
+            {onServer && (
+              <button type="button" className="m-btn m-btn--quiet m-btn--block" onClick={onServer}>
+                Review on our server instead
+              </button>
+            )}
+          </>
         ) : (
           <button type="button" className="m-btn m-btn--quiet m-btn--block" onClick={onBack}>
             Cancel

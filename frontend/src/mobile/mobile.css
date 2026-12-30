@@ -480,6 +480,7 @@
 }
 
 .m-home__scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -487,22 +488,48 @@
   padding-bottom: calc(24px + var(--m-bottom));
 }
 
+/* Pull to refresh (pull.ts): the list and the indicator move by transform only, written each frame
+ * while the finger is down; on release they ease to the held place or back (.is-settling). */
 .m-pull {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 56px;
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .m-pull__icon {
   display: inline-flex;
   color: var(--text-2);
-  transition: transform 0.2s var(--m-ease);
+  transition: color 0.18s;
 }
 
-.m-pull__icon.is-armed {
-  transform: rotate(180deg);
+.m-pull.is-armed .m-pull__icon {
   color: var(--green-200);
+}
+
+.m-home__scroll.is-pulling .m-home__content,
+.m-home__scroll.is-pulling .m-pull,
+.m-home__scroll.is-pulling .m-pull__icon {
+  will-change: transform;
+}
+
+.m-home__scroll.is-settling .m-home__content,
+.m-home__scroll.is-settling .m-pull {
+  transition:
+    transform 0.38s var(--m-ease),
+    opacity 0.26s var(--m-ease-out);
+}
+
+.m-home__scroll.is-settling .m-pull__icon {
+  transition:
+    transform 0.38s var(--m-ease),
+    color 0.18s;
 }
 
 .m-home__intro {
@@ -1918,6 +1945,21 @@ button.m-tally__count:active {
   color: var(--text-3);
   font-size: 0.9rem;
   line-height: 1.45;
+}
+
+/* The About card's buttons: side by side where they fit, each on its own line where not. */
+.m-about__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+/* One weight for both, though one is a button (`.m-app button` resets its font) and one a link. */
+.m-app .m-about__links .m-btn {
+  flex: 1 1 auto;
+  font-size: 1rem;
+  font-weight: 700;
 }
 
 /* ------------------------------------------------------------------- sheet */

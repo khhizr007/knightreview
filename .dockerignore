@@ -7,6 +7,9 @@ frontend/dist
 frontend/dist-app
 frontend/android
 backend/target
+# The phone app's Stockfish source and networks (tools/stockfish/fetch.sh); the server image
+# installs its own Stockfish.
+backend/vendor
 *.log
 
 # Local-only material that must never ship (see .gitignore and THIRD_PARTY.md).

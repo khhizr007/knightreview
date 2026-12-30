@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api } from "../api/client";
+import { ApiError, api, reviewBackend, type Backend } from "../api/client";
 import type { CreateReviewRequest } from "../api/generated/CreateReviewRequest";
 import type { ReviewResult } from "../api/generated/ReviewResult";
 import type { ReviewStatus } from "../api/generated/ReviewStatus";
@@ -24,6 +24,7 @@ function message(err: unknown): string {
 /** Drives one review job: submit, poll progress, fetch the result, cancel. */
 export function useReviewJob() {
   const [view, setView] = useState<JobView>({ kind: "idle" });
+  const [backend, setBackend] = useState<Backend | null>(null);
   const abort = useRef<AbortController | null>(null);
   const currentId = useRef<string | null>(null);
 
@@ -71,10 +72,13 @@ export function useReviewJob() {
   }, []);
 
   const start = useCallback(
-    async (req: CreateReviewRequest) => {
+    /** `on` forces where the review runs (default: the phone when it can and the user wants it). */
+    async (req: CreateReviewRequest, on?: Backend) => {
       setView({ kind: "submitting" });
+      setBackend(on ?? null);
       try {
-        const status = await api.createReview(req);
+        const status = await api.createReview(req, on);
+        setBackend(reviewBackend(status.id) ?? null);
         setView({ kind: "running", status });
         await follow(status.id);
       } catch (err) {
@@ -97,8 +101,10 @@ export function useReviewJob() {
   const reset = useCallback(() => {
     stopPolling();
     currentId.current = null;
+    setBackend(null);
     setView({ kind: "idle" });
   }, []);
 
-  return { view, start, follow, cancel, reset };
+  /** Where the current review runs, once it has started. */
+  return { view, backend, start, follow, cancel, reset };
 }

@@ -27,6 +27,7 @@ WHAT YOU GET
 • Grades that fit your level. A move is judged by how much of your winning chances it keeps at your rating, not only by engine numbers.
 
 MADE FOR YOUR PHONE
+• Reviews run on your phone with Stockfish 18, even with no internet connection.
 • Finished reviews are saved on your phone, so you can come back to them any time.
 • Smooth board animations, sounds and haptic feedback, each with its own switch.
 • Your recent games load straight from your public profile.
@@ -34,7 +35,7 @@ MADE FOR YOUR PHONE
 PRIVATE BY DESIGN
 • No sign-up and no password. KnightReview only reads public games.
 • No ads and no tracking.
-• Games are analysed on our server with Stockfish, and the server deletes its copy after a day.
+• Your games are reviewed on your phone and stay there. Phones with too little memory for the engine use our server, which deletes its copy after a day.
 
 OPEN SOURCE
 KnightReview is free and open source under the GPL-3.0 licence: github.com/khhizr007/knightreview
@@ -79,8 +80,13 @@ What the app sends off the phone, from the code (`src/mobile/players.ts`, `src/l
 | Data sent | To | Kept |
 |---|---|---|
 | The username being typed | Chess.com or Lichess public API | By that site |
-| The game record (PGN: both usernames, ratings, moves, clocks, dates, game link) | knightreview.online | One day |
-| A position and move the user tries, with the review | knightreview.online (`/api/judge`) | Not stored |
+| The game record (PGN: both usernames, ratings, moves, clocks, dates, game link), only when the review runs on the server | knightreview.online | One day |
+| A position and move the user tries, with the review, only when the phone cannot grade it | knightreview.online (`/api/judge`) | Not stored |
+
+Reviews and explored moves run on the phone by default (docs/mobile.md, "Reviews on the phone"); data
+handled only on the phone is not "collected" in Play's terms. The game record still goes to the server on
+phones that cannot run the engine (too little memory) and when the user turns off **Review on this
+phone**, so the answers below stay as they are.
 
 Play Console answers:
 
@@ -100,4 +106,5 @@ Play Console answers:
 Choosing any age group under 13 puts the app under Play's Families policy: content and data practices
 must suit children, the app must not ask children for personal information beyond what is needed,
 and the data a child enters (a username, which can be personal) must be disclosed. The current setup asks
-for a public chess username and sends game records to the server. Decide the audience before choosing.
+for a public chess username, and sends game records to the server when a review runs there. Decide the
+audience before choosing.

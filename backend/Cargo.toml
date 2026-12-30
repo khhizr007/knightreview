@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/review-core", "crates/review-server"]
+members = [
+    "crates/review-core",
+    "crates/review-server",
+    "crates/embedded-stockfish",
+    "crates/review-mobile",
+]
+# The phone app's crates compile Stockfish from tools/stockfish/fetch.sh's download; plain
+# `cargo build` and `cargo test` leave them out (docs/mobile.md, "Reviews on the phone").
+default-members = ["crates/review-core", "crates/review-server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,10 +18,20 @@ rust-version = "1.88"
 
 [workspace.dependencies]
 review-core = { path = "crates/review-core" }
+review-server = { path = "crates/review-server" }
+embedded-stockfish = { path = "crates/embedded-stockfish" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 ts-rs = "12.0"
+
+# The phone app's library (tools/android/build-native.sh): small and as fast as it gets. Panics
+# unwind, so the JNI entry points can catch them.
+[profile.mobile]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = true
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

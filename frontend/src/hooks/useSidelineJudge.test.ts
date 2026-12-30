@@ -157,6 +157,14 @@ describe("useSidelineJudge", () => {
     expect(result.current.unavailable).toBe(false);
   });
 
+  it("sends the review along when its server cannot be reached (the phone judges it offline)", async () => {
+    judgeMove.mockRejectedValueOnce(new ApiError(0, "network_error", "offline"));
+    judgeWithReview.mockResolvedValueOnce(judgement("good", 0.03));
+    const { result } = renderHook(() => useSidelineJudge("r1", REVIEW, line, engine(18, 18), false));
+    await waitFor(() => expect(result.current.judgedOf(4, [mv("c7c5")])?.judgement.classification).toBe("good"));
+    expect(judgeWithReview.mock.calls[0]![0].review).toEqual(reviewForJudge(REVIEW, 4));
+  });
+
   it("says when a move cannot be judged at all", async () => {
     judgeMove.mockRejectedValueOnce(new ApiError(404, "not_found", "gone"));
     judgeWithReview.mockRejectedValueOnce(new ApiError(405, "http_error", "no route"));

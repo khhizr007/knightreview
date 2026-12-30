@@ -41,6 +41,8 @@ pub struct EngineOptions {
     pub hash_mb: u32,
     /// Hard limit for a single position search.
     pub search_timeout: Duration,
+    /// Limit for each wait on the engine's `uciok` and `readyok`.
+    pub handshake_timeout: Duration,
     /// Cached position analyses (LRU entries).
     pub cache_entries: usize,
 }
@@ -108,6 +110,7 @@ impl AppConfig {
                 search_timeout: Duration::from_secs(
                     parse_var("ENGINE_SEARCH_TIMEOUT_SECS", 60u64)?.max(1),
                 ),
+                handshake_timeout: crate::engine::uci::DEFAULT_HANDSHAKE_TIMEOUT,
                 cache_entries: parse_var("ANALYSIS_CACHE_ENTRIES", 20_000usize)?,
             },
             openings_dir: optional_path("OPENINGS_DIR").or_else(|| {

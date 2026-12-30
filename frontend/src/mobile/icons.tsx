@@ -59,4 +59,9 @@ export const MIcons = {
       <path {...S} d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4v4.5H15" />
     </svg>
   ),
+  star: (
+    <svg {...I} width={18} height={18}>
+      <path {...S} strokeWidth={2} d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8Z" />
+    </svg>
+  ),
 };

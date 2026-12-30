@@ -1,0 +1,20 @@
+[package]
+name = "embedded-stockfish"
+description = "Stockfish 18 compiled into the phone app, driven by UCI commands in-process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+links = "stockfish"
+
+[dependencies]
+sha2 = "0.10"
+thiserror.workspace = true
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }
+
+# Not the workspace lints: calling Stockfish needs `unsafe` (each block says why it is sound).
+[lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -1,1 +1,3 @@
 /target
+# Stockfish source and networks for the phone app's engine (tools/stockfish/fetch.sh).
+/vendor/

@@ -1,7 +1,8 @@
 // Settings: the accounts, sound and haptics, the review defaults, and what the app keeps.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SITE_NAMES } from "../lib/onlineGames";
 import { haptic, hapticSupport, hapticsEnabled, setHapticsEnabled } from "../platform/haptics";
+import { offlineStatus, reviewOnPhonePreferred, setReviewOnPhonePreferred, type OfflineStatus } from "../platform/offline";
 import { clearReviews, loadProfile, profileSites, reviewStorage } from "../platform/storage";
 import { MIcons } from "./icons";
 import { useBackHandler, useNav } from "./nav";
@@ -39,6 +40,16 @@ export function Settings({ onProfileChange }: { onProfileChange: () => void }) {
   const [arrow, setArrow] = useState(() => flag("review.engineArrow", true));
   const [haptics, setHaptics] = useState(hapticsEnabled);
   const [storage, setStorage] = useState(reviewStorage);
+  const [onPhone, setOnPhone] = useState(reviewOnPhonePreferred);
+  const [offline, setOffline] = useState<OfflineStatus | null>(null);
+  useEffect(() => {
+    let live = true;
+    void offlineStatus().then((s) => live && setOffline(s));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const phoneReviews = !!offline?.available && onPhone;
   const profile = loadProfile();
   useBackHandler(() => {
     setEditing(false);
@@ -117,6 +128,24 @@ export function Settings({ onProfileChange }: { onProfileChange: () => void }) {
 
         <h2 className="m-section">Review</h2>
         <div className="m-card m-list">
+          {offline?.available ? (
+            <SwitchRow
+              label="Review on this phone"
+              hint={onPhone ? "Works offline. The same engine and grades as our server." : "Reviews go to our server."}
+              checked={onPhone}
+              onChange={(on) => {
+                setOnPhone(on);
+                setReviewOnPhonePreferred(on);
+              }}
+            />
+          ) : offline ? (
+            <div className="m-row">
+              <span className="m-row__text">
+                <span className="m-row__label">Review on this phone</span>
+                <span className="m-row__hint">{offline.reason ?? "Not available on this phone."} Reviews go to our server.</span>
+              </span>
+            </div>
+          ) : null}
           <SwitchRow
             label="Engine arrow"
             hint="Show the engine's best move from the position on the board"
@@ -154,18 +183,22 @@ export function Settings({ onProfileChange }: { onProfileChange: () => void }) {
 
         <h2 className="m-section">About</h2>
         <div className="m-card m-about">
+          <p>KnightReview is free and open source. Support us by giving it a star on GitHub.</p>
           <p>
-            KnightReview is free and open source. We check usernames with your selected chess site.
-            Reviews use our server, which normally keeps a copy for one day. Older reviews may be sent again when you explore moves.
+            We check usernames with your selected chess site.
+            {!phoneReviews &&
+              " Reviews use our server, which normally keeps a copy for one day. Older reviews may be sent again when you explore moves."}
           </p>
           <p>Not affiliated with Chess.com or Lichess.</p>
-          <button type="button" className="m-btn m-btn--quiet" onClick={() => nav.push({ name: "privacy" })}>
-            Privacy policy
-          </button>
-          <a className="m-btn m-btn--quiet m-btn--icon-end" href="https://github.com/khhizr007/knightreview" target="_blank" rel="noopener noreferrer">
-            Source code
-            {MIcons.external}
-          </a>
+          <div className="m-about__links">
+            <button type="button" className="m-btn m-btn--quiet" onClick={() => nav.push({ name: "privacy" })}>
+              Privacy policy
+            </button>
+            <a className="m-btn m-btn--quiet" href="https://github.com/khhizr007/knightreview" target="_blank" rel="noopener noreferrer">
+              {MIcons.star}
+              Star on GitHub
+            </a>
+          </div>
         </div>
       </div>
     </div>

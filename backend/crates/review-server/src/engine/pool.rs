@@ -1,4 +1,5 @@
-//! Bounded pool of UCI engine processes with an analysis cache.
+//! Bounded pool of UCI engines (processes, or engines inside this process) with an analysis
+//! cache.
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -9,14 +10,14 @@ use lru::LruCache;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use super::uci::UciEngine;
+use super::uci::{EngineLauncher, UciEngine};
 use super::{AnalysisRequest, EngineError, Evaluator, PositionAnalysis};
 use crate::config::EngineOptions;
 
 pub struct EnginePool {
-    path: PathBuf,
+    launcher: EngineLauncher,
     options: EngineOptions,
-    /// Limits concurrently running searches (and therefore processes).
+    /// Limits concurrently running searches (and therefore engines).
     permits: Arc<Semaphore>,
     idle: Mutex<Vec<UciEngine>>,
     cache: Option<Mutex<LruCache<AnalysisRequest, PositionAnalysis>>>,
@@ -24,18 +25,39 @@ pub struct EnginePool {
 }
 
 impl EnginePool {
-    /// Starts one engine to validate the configuration and learn its name.
+    /// Starts one engine process to validate the configuration and learn its name.
     pub async fn start(path: PathBuf, options: EngineOptions) -> Result<Self, EngineError> {
-        let first = UciEngine::spawn(&path, options.threads, options.hash_mb).await?;
+        Self::start_with(EngineLauncher::Process(path), options).await
+    }
+
+    /// As [`EnginePool::start`], with engines made by `launcher`.
+    pub async fn start_with(
+        launcher: EngineLauncher,
+        options: EngineOptions,
+    ) -> Result<Self, EngineError> {
+        let first = Self::launch(&launcher, &options).await?;
         let name = first.name().to_owned();
         Ok(Self {
             permits: Arc::new(Semaphore::new(options.pool_size)),
             cache: NonZeroUsize::new(options.cache_entries).map(|n| Mutex::new(LruCache::new(n))),
             idle: Mutex::new(vec![first]),
             name: Mutex::new(name),
-            path,
+            launcher,
             options,
         })
+    }
+
+    async fn launch(
+        launcher: &EngineLauncher,
+        options: &EngineOptions,
+    ) -> Result<UciEngine, EngineError> {
+        UciEngine::start(
+            launcher,
+            options.threads,
+            options.hash_mb,
+            options.handshake_timeout,
+        )
+        .await
     }
 
     fn take_idle(&self) -> Option<UciEngine> {
@@ -46,11 +68,24 @@ impl EnginePool {
         self.idle.lock().expect("engine pool lock").push(engine);
     }
 
-    pub async fn shutdown(&self) {
+    /// Engines started and waiting for a search.
+    pub fn idle_engines(&self) -> usize {
+        self.idle.lock().expect("engine pool lock").len()
+    }
+
+    /// Stops the engines that are not searching, to give their memory back; the pool starts
+    /// new ones when it needs them. Returns how many were stopped.
+    pub async fn release_idle(&self) -> usize {
         let engines: Vec<_> = std::mem::take(&mut *self.idle.lock().expect("engine pool lock"));
+        let released = engines.len();
         for engine in engines {
             engine.shutdown().await;
         }
+        released
+    }
+
+    pub async fn shutdown(&self) {
+        self.release_idle().await;
     }
 }
 
@@ -75,9 +110,7 @@ impl Evaluator for EnginePool {
         let mut engine = match self.take_idle() {
             Some(engine) => engine,
             None => {
-                let engine =
-                    UciEngine::spawn(&self.path, self.options.threads, self.options.hash_mb)
-                        .await?;
+                let engine = Self::launch(&self.launcher, &self.options).await?;
                 *self.name.lock().expect("name lock") = engine.name().to_owned();
                 engine
             }
