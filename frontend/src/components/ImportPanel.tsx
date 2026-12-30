@@ -8,6 +8,8 @@ import type { ParseEntry } from "../api/generated/ParseEntry";
 import type { Side } from "../api/generated/Side";
 import { uciSquares } from "../lib/fen";
 import { mySide, myUsernames, rememberChoice, rememberUsername } from "../lib/players";
+import { PLAY_URL } from "../lib/repo";
+import { androidBrowser } from "../platform/native";
 import { SAMPLE_PGN } from "../samples";
 import { LandingInfo } from "./LandingInfo";
 import { MiniBoard } from "./MiniBoard";
@@ -222,9 +224,19 @@ export function ImportPanel({ onStart, busy }: Props) {
             Review your games and learn from your mistakes. Enter your Chess.com or Lichess username, or paste a PGN. No
             account, no daily limit.
           </p>
-          <p className="landing__ext-link">
-            On Chess.com? <a href="#extension">Get the extension</a> and review any game from its Review button.
-          </p>
+          {androidBrowser ? (
+            <p className="landing__ext-link">
+              On your phone?{" "}
+              <a href={PLAY_URL} target="_blank" rel="noreferrer">
+                Get the Android app
+              </a>{" "}
+              and keep your reviews saved on your phone.
+            </p>
+          ) : (
+            <p className="landing__ext-link">
+              On Chess.com? <a href="#extension">Get the extension</a> and review any game from its Review button.
+            </p>
+          )}
 
           {healthError && <div className="notice notice--error">Servers unavailable. Please try again in a moment.</div>}
           {health && !health.engine && (

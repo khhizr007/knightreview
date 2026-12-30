@@ -6,7 +6,7 @@ import { Logo } from "./components/Logo";
 import { PieceDefs } from "./components/pieces";
 import { ReviewLoading } from "./components/ReviewLoading";
 import { ReviewScreen } from "./components/ReviewScreen";
-import { GitHubStars, SiteFooter } from "./components/SiteChrome";
+import { GetTheApp, GitHubStars, SiteFooter } from "./components/SiteChrome";
 import { useReviewJob } from "./hooks/useReviewJob";
 import { api } from "./api/client";
 import { findHandoffGame, handoffCandidates, parseHandoffHash } from "./lib/handoff";
@@ -81,7 +81,10 @@ export function App() {
       {!reviewLayout && (
         <header className="topbar">
           <Logo />
-          <GitHubStars />
+          <div className="topbar__actions">
+            <GetTheApp />
+            <GitHubStars />
+          </div>
         </header>
       )}
       <main className={reviewLayout ? "main main--review" : "main"}>

@@ -6,5 +6,13 @@
   "display": "standalone",
   "background_color": "#302e2b",
   "theme_color": "#769656",
-  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }],
+  "related_applications": [
+    {
+      "platform": "play",
+      "url": "https://play.google.com/store/apps/details?id=com.devianlabs.knightreview",
+      "id": "com.devianlabs.knightreview"
+    }
+  ],
+  "prefer_related_applications": false
 }
